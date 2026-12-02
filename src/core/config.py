@@ -42,12 +42,62 @@ class JiraCredentialsConfig(BaseModel):
     api_token: str = ""
 
 
+class ZStreamCredentials(BaseModel):
+    """Credentials injected as env vars into z-stream automation scripts."""
+    github_token: str = ""
+    gitlab_token: str = ""
+    registry_user: str = ""
+    registry_token: str = ""
+    kubeconfig: str = ""
+
+
+class ZStreamJiraTracker(BaseModel):
+    """Defaults for the Stage 0 release tracker ticket."""
+    project_key: str = "CM"
+    issue_type: str = "Task"
+    summary_template: str = "Z-Stream release cert-manager-operator v{version}"
+    description_template: str = (
+        "Z-stream release tracker for cert-manager-operator v{version} "
+        "(branch {branch}, channel {channel})."
+    )
+
+
+class ZStreamConfig(BaseModel):
+    """Z-stream automation: external script registry and runtime settings."""
+    # Automation workspace (releases/, schema/, scripts/art). Relative paths are
+    # resolved from this project's root; it ships in-repo under automation/.
+    scripts_repo_path: str = "automation"
+    python_bin: str = "python3"
+    timeout_s: int = 3600
+    # Safe mode appends each script's dry-run/no-push flag so nothing is
+    # pushed, no PR is opened, and no MR is touched. Turn off for a real run.
+    safe_mode: bool = True
+    # Local clones passed to the ART scripts (--repo-dir / --obd-dir / RELEASE_REPO)
+    repo_dirs: dict[str, str] = Field(default_factory=dict)
+    # Upstream/downstream repo pairs inspected by the rebase check.
+    rebase_repos: dict[str, dict[str, str]] = Field(default_factory=dict)
+    # Components that get a "Raise rebase PR" button (operand fork rebase via
+    # scripts/art/rebase-operand.sh). istio-csr is normally handled with
+    # dependency-bump PRs, so only cert-manager by default.
+    rebase_pr_components: list[str] = Field(default_factory=lambda: ["cert-manager"])
+    # Git remote in each local fork clone that the rebase branch is pushed to.
+    fork_remote: str = "fork"
+    # Go major.minor per release branch, written to release-state.yaml
+    # (go_version / go_builder). Unlisted branches get TODO.
+    go_versions: dict[str, str] = Field(default_factory=dict)
+    scripts: dict[str, str] = Field(default_factory=dict)
+    credentials: ZStreamCredentials = Field(default_factory=ZStreamCredentials)
+    jira_tracker: ZStreamJiraTracker = Field(default_factory=ZStreamJiraTracker)
+    default_ocp_versions: list[str] = Field(default_factory=list)
+
+
 class AppConfig(BaseModel):
     server: ServerConfig = Field(default_factory=ServerConfig)
     database: DatabaseConfig = Field(default_factory=DatabaseConfig)
     sse: SSEConfig = Field(default_factory=SSEConfig)
     scanner: ScannerConfig = Field(default_factory=ScannerConfig)
     jira: JiraCredentialsConfig = Field(default_factory=JiraCredentialsConfig)
+    zstream: ZStreamConfig = Field(default_factory=ZStreamConfig)
     releases_config: str = "releases.yaml"
 
 

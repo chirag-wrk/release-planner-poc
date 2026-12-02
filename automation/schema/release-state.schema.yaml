@@ -1,0 +1,415 @@
+# JSON Schema (Draft 2020-12) for cert-manager z-stream release-state.yaml
+# schema_version: "2" — ART release path (CM-1543 Task 1)
+# CM-1508 / CM-1543
+
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: https://github.com/openshift/cert-manager-operator-release/schemas/release-state.schema.yaml
+title: Cert-Manager Z-Stream Release State (ART)
+description: >
+  Persistent state machine for a single cert-manager z-stream release on the
+  ART path. Read/updated by zstream-* and /release skills. Must not contain secrets.
+type: object
+additionalProperties: false
+required:
+  - schema_version
+  - release
+  - art_group
+  - art_branch
+  - operator_branch
+  - go_version
+  - channels
+  - ocp_versions
+  - versions
+  - phases
+
+properties:
+  schema_version:
+    type: string
+    const: "2"
+    description: Schema version for forward compatibility.
+
+  release:
+    type: string
+    pattern: ^cm-\d+\.\d+\.\d+$
+    description: Release identifier, e.g. cm-1.19.3
+    examples: [cm-1.19.3]
+
+  art_group:
+    type: string
+    pattern: ^cert-manager-\d+\.\d+$
+    description: ART build group in ocp-build-data
+    examples: [cert-manager-1.19]
+
+  art_branch:
+    type: string
+    pattern: ^cert-manager-\d+\.\d+$
+    description: ocp-build-data git branch for this stream
+    examples: [cert-manager-1.19]
+
+  branch:
+    type: string
+    pattern: ^release-\d+\.\d+$
+    description: Operand release branch (jetstack/istio repos)
+    examples: [release-1.19]
+
+  operator_branch:
+    type: string
+    pattern: ^cert-manager-\d+\.\d+$
+    description: Git branch in cert-manager-operator
+    examples: [cert-manager-1.19]
+
+  go_version:
+    type: string
+    description: Go toolchain major.minor for this branch
+    examples: ["1.25"]
+
+  go_builder:
+    type: string
+    description: Builder image tag used in Containerfiles
+    examples: [rhel_9.4_golang_1.25]
+
+  channels:
+    type: array
+    items:
+      type: string
+    minItems: 1
+    description: OLM channels for this drop (e.g. stable-v1.19)
+    examples:
+      - [stable-v1.19]
+
+  ocp_versions:
+    type: array
+    items:
+      type: string
+      pattern: ^\d+\.\d+$
+    minItems: 1
+    description: Supported OCP minor versions (no v prefix)
+    examples:
+      - ["4.18", "4.19", "4.20", "4.21", "4.22"]
+
+  catalog_versions:
+    type: array
+    items:
+      type: string
+      pattern: ^v\d+\.\d+$
+    description: Optional FBC catalog dirs for QE verify (vM.N)
+    examples:
+      - [v4.18, v4.19, v4.20, v4.21, v4.22]
+
+  shipment_mr_url:
+    type: ["string", "null"]
+    format: uri
+    description: ocp-shipment-data merge request URL after stage
+
+  qe_report:
+    type: ["string", "null"]
+    description: Path to QE report markdown for this release
+    examples: [releases/cm-1.19.3/qe-report.md]
+
+  jira_ticket:
+    type: string
+    description: Parent Jira ticket for this release
+    examples: [CM-1216]
+
+  created_at:
+    type: ["string", "null"]
+    format: date-time
+
+  updated_at:
+    type: ["string", "null"]
+    format: date-time
+
+  versions:
+    type: object
+    additionalProperties: false
+    required:
+      - jetstack-cert-manager
+      - jetstack-cert-manager-acmesolver
+      - cert-manager-istio-csr
+      - cert-manager-operator
+      - cert-manager-operator-bundle
+    properties:
+      jetstack-cert-manager:
+        $ref: "#/$defs/versionPair"
+      jetstack-cert-manager-acmesolver:
+        $ref: "#/$defs/versionPair"
+      cert-manager-istio-csr:
+        $ref: "#/$defs/versionPair"
+      cert-manager-operator:
+        $ref: "#/$defs/versionPair"
+      cert-manager-operator-bundle:
+        $ref: "#/$defs/versionPair"
+      cert-manager-trust-manager:
+        $ref: "#/$defs/versionPair"
+
+  cves_to_fix:
+    type: array
+    items:
+      $ref: "#/$defs/cveEntry"
+    description: CVEs targeted for this release
+
+  qe:
+    type: object
+    description: >
+      Optional QE inputs read by scripts/art/run-qe.sh (read-qe-state.py).
+      Not the qe phase — that is phases.qe. Must not hold secrets; kubeconfig
+      values are file paths only.
+    properties:
+      channel:
+        type: string
+      ocp_version:
+        type: string
+      bundle_digest:
+        type: ["string", "null"]
+      staged_index_image:
+        type: ["string", "null"]
+      release_repo:
+        type: ["string", "null"]
+      operator_repo:
+        type: ["string", "null"]
+      kubeconfig:
+        type: ["string", "null"]
+        description: Path to a kubeconfig file (never inline credentials)
+      clusters:
+        type: array
+        items:
+          type: object
+          properties:
+            ocp_version:
+              type: string
+            platform:
+              type: string
+            staged_index_image:
+              type: ["string", "null"]
+            kubeconfig:
+              type: ["string", "null"]
+
+  cve_compare:
+    type: object
+    description: >
+      Optional overrides for scripts/art/compare-release-cves.sh
+      (resolve-cve-image-pairs.py). Default pairs come from versions.*.
+    properties:
+      post_release:
+        type: boolean
+      prod_registry:
+        type: string
+      stage_registry:
+        type: string
+      components:
+        type: array
+        items:
+          type: object
+          required: [name]
+          properties:
+            name:
+              type: string
+            from:
+              type: string
+            to:
+              type: string
+
+  phases:
+    type: object
+    additionalProperties: false
+    required:
+      - art_contract
+      - cve_prs
+      - version_bump
+      - art_files
+      - ocp_build_data
+      - art_build
+      - dashboard
+      - stage_release
+      - stage_green
+      - qe
+      - shipment_mr
+      - prod
+      - jira
+    properties:
+      art_contract:
+        $ref: "#/$defs/phaseBase"
+      cve_prs:
+        allOf:
+          - $ref: "#/$defs/phaseBase"
+          - type: object
+            properties:
+              prs:
+                type: array
+                items:
+                  $ref: "#/$defs/prRef"
+      version_bump:
+        allOf:
+          - $ref: "#/$defs/phaseBase"
+          - type: object
+            properties:
+              pr_url:
+                type: ["string", "null"]
+              tag_collision_check:
+                type: ["string", "null"]
+                enum: [pass, fail, null]
+      art_files:
+        $ref: "#/$defs/phaseBase"
+      ocp_build_data:
+        allOf:
+          - $ref: "#/$defs/phaseBase"
+          - type: object
+            properties:
+              pr_url:
+                type: ["string", "null"]
+      art_build:
+        $ref: "#/$defs/phaseBase"
+      dashboard:
+        allOf:
+          - $ref: "#/$defs/phaseBase"
+          - type: object
+            properties:
+              build_pullspecs:
+                type: object
+                additionalProperties:
+                  type: ["string", "null"]
+      stage_release:
+        $ref: "#/$defs/phaseBase"
+      stage_green:
+        allOf:
+          - $ref: "#/$defs/phaseBase"
+          - type: object
+            properties:
+              staged_digests:
+                $ref: "#/$defs/digestMap"
+              staged_bundle_digest:
+                type: ["string", "null"]
+              staged_index_pullspec:
+                type: ["string", "null"]
+      qe:
+        allOf:
+          - $ref: "#/$defs/phaseBase"
+          - type: object
+            properties:
+              report:
+                type: ["string", "null"]
+      shipment_mr:
+        allOf:
+          - $ref: "#/$defs/phaseBase"
+          - type: object
+            properties:
+              mr_url:
+                type: ["string", "null"]
+      prod:
+        $ref: "#/$defs/phaseBase"
+      jira:
+        allOf:
+          - $ref: "#/$defs/phaseBase"
+          - type: object
+            properties:
+              comment_urls:
+                type: array
+                items:
+                  type: string
+
+  phase_dependencies:
+    type: object
+    additionalProperties:
+      type: array
+      items:
+        type: string
+    description: >
+      Optional explicit dependency map. Default ART order:
+      art_contract → cve_prs → version_bump → art_files → ocp_build_data →
+      art_build → dashboard → stage_release → stage_green → qe → shipment_mr →
+      prod → jira
+
+$defs:
+  versionPair:
+    type: object
+    additionalProperties: false
+    required: [current, new]
+    properties:
+      current:
+        type: string
+        description: Version currently published in registry
+      new:
+        type: string
+        description: Target version for this z-stream
+
+  cveEntry:
+    type: object
+    additionalProperties: false
+    required: [id, type]
+    properties:
+      id:
+        type: string
+        pattern: ^(CVE|GO|GHSA)-
+      module:
+        type: string
+      fixed_in:
+        type: string
+      type:
+        type: string
+        enum:
+          - direct_bump
+          - replace_sustaining
+          - go_stdlib
+          - rpm
+          - false_positive
+          - deferred
+      components:
+        type: array
+        items:
+          type: string
+          enum: [operator, jetstack, acmesolver, istio-csr, trust-manager]
+      jira_tickets:
+        type: array
+        items:
+          type: string
+      notes:
+        type: string
+
+  phaseStatus:
+    type: string
+    enum: [pending, in_progress, done, failed]
+
+  phaseBase:
+    type: object
+    required: [status]
+    properties:
+      status:
+        $ref: "#/$defs/phaseStatus"
+      completed_at:
+        type: ["string", "null"]
+        format: date-time
+      approved_by:
+        type: ["string", "null"]
+      notes:
+        type: ["string", "null"]
+
+  prRef:
+    type: object
+    additionalProperties: false
+    required: [repo, url]
+    properties:
+      repo:
+        type: string
+      url:
+        type: string
+        format: uri
+      merged:
+        type: boolean
+        default: false
+
+  digestMap:
+    type: object
+    additionalProperties: false
+    properties:
+      operator:
+        type: ["string", "null"]
+      jetstack:
+        type: ["string", "null"]
+      acmesolver:
+        type: ["string", "null"]
+      istio-csr:
+        type: ["string", "null"]
+      bundle:
+        type: ["string", "null"]
+      trust-manager:
+        type: ["string", "null"]

@@ -1,0 +1,8 @@
+# QE run artifacts (local only)
+releases/*/qe-logs/
+releases/*/cve-compare/
+releases/*/qe-report.md
+releases/*/verify-report.md
+
+__pycache__/
+*.pyc

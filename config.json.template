@@ -1,0 +1,98 @@
+{
+  "server": {
+    "host": "0.0.0.0",
+    "port": 8000,
+    "cors_origins": [
+      "http://localhost:5173"
+    ],
+    "log_level": "info"
+  },
+  "database": {
+    "url": "sqlite+aiosqlite:///data/dashboard.db",
+    "echo": false
+  },
+  "sse": {
+    "retry_ms": 3000,
+    "heartbeat_interval_s": 15,
+    "max_connections": 50
+  },
+  "scanner": {
+    "repo_path": "",
+    "govulncheck_timeout_s": 300,
+    "parallel_scans": 1,
+    "cursor_api_key": "",
+    "cursor_model": "composer-2.5"
+  },
+  "jira": {
+    "url": "https://redhat.atlassian.net",
+    "email": "<your-redhat-email@redhat.com>",
+    "api_token": "<your-atlassian-api-token>"
+  },
+  "zstream": {
+    "scripts_repo_path": "automation",
+    "python_bin": "python3",
+    "timeout_s": 3600,
+    "safe_mode": true,
+    "repo_dirs": {
+      "cert-manager-operator": "",
+      "ocp-build-data": "",
+      "cert-manager-operator-release": "",
+      "jetstack-cert-manager": "",
+      "cert-manager-istio-csr": ""
+    },
+    "fork_remote": "fork",
+    "go_versions": {
+      "cert-manager-1.19": "1.25",
+      "cert-manager-1.20": "1.26"
+    },
+    "rebase_pr_components": ["cert-manager"],
+    "rebase_repos": {
+      "cert-manager": {
+        "upstream": "cert-manager/cert-manager",
+        "downstream": "openshift/cert-manager-operator",
+        "makefile_var": "CERT_MANAGER_VERSION",
+        "minor": ""
+      },
+      "istio-csr": {
+        "upstream": "cert-manager/istio-csr",
+        "downstream": "openshift/cert-manager-operator",
+        "makefile_var": "ISTIO_CSR_VERSION",
+        "minor": ""
+      }
+    },
+    "scripts": {
+      "rebase_check": "scripts/check_rebase.py",
+      "rebase_pr": "scripts/art/rebase-operand.sh",
+      "rebase_automation": "rebase_automation.sh",
+      "validate_state": "scripts/validate-release-state.sh",
+      "cve_analysis": "scripts/analyze_cve_comments.py",
+      "version_bump": "scripts/art/bump-operator-version.sh",
+      "art_files": "scripts/art/check-art-files.sh",
+      "ocp_build_data": "scripts/art/check-ocp-build-data.sh",
+      "qe": "scripts/art/run-qe.sh",
+      "shipment_mr": "scripts/art/check-shipment-mr.sh",
+      "tag_collision": "scripts/tag-collision-check.sh"
+    },
+    "credentials": {
+      "github_token": "",
+      "gitlab_token": "",
+      "registry_user": "",
+      "registry_token": "",
+      "kubeconfig": ""
+    },
+    "jira_tracker": {
+      "project_key": "CM",
+      "issue_type": "Task",
+      "summary_template": "Z-Stream release cert-manager-operator v{version}",
+      "description_template": "Z-stream release tracker for cert-manager-operator v{version} (branch {branch}, channel {channel})."
+    },
+    "default_ocp_versions": [
+      "4.17",
+      "4.18",
+      "4.19",
+      "4.20",
+      "4.21"
+    ]
+  },
+  "releases_config": "releases.yaml"
+}

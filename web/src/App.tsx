@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import { api } from "./services/api";
+import ZStreamAutomation from "./views/ZStreamAutomation";
 import type {
   MatrixOut,
   MatrixCell,
@@ -12,6 +13,7 @@ import type {
   ScanRunOut,
   ConfigOut,
   JiraStatus,
+  ZStreamRunSummary,
 } from "./types";
 
 // ─── Color helpers ───────────────────────────────────────────
@@ -99,11 +101,15 @@ function BranchSelector({
   selected: string;
   onChange: (name: string) => void;
 }) {
+  // Active branches first; inactive ones (active: false in releases.yaml) are
+  // listed greyed out so it is clear why they have no data.
   const activeBranches = branches.filter((b) => b.active);
+  const inactiveBranches = branches.filter((b) => !b.active);
   return (
     <select
       value={selected}
       onChange={(e) => onChange(e.target.value)}
+      title="Branches come from releases.yaml. Set active: true there and click Sync Branches to enable more."
       className="px-3 py-1.5 bg-terminal-surface border border-terminal-border rounded text-sm text-terminal-text hover:border-terminal-accent focus:border-terminal-accent focus:outline-none transition"
     >
       {activeBranches.map((b) => (
@@ -111,6 +117,15 @@ function BranchSelector({
           {b.name} ({b.cve_count} CVEs)
         </option>
       ))}
+      {inactiveBranches.length > 0 && (
+        <optgroup label="Inactive (releases.yaml active: false)">
+          {inactiveBranches.map((b) => (
+            <option key={b.name} value={b.name} disabled>
+              {b.name} (inactive)
+            </option>
+          ))}
+        </optgroup>
+      )}
     </select>
   );
 }
@@ -154,7 +169,12 @@ function CVEMatrix({
   onCVEClick: (cveId: string) => void;
 }) {
   if (!data || data.rows.length === 0)
-    return <p className="text-terminal-muted italic">No CVE data loaded.</p>;
+    return (
+      <p className="text-terminal-muted italic">
+        No CVE data for this branch yet — click <strong>Analyze Branch</strong> in the
+        sidebar to discover its CVEs from Jira.
+      </p>
+    );
 
   return (
     <div className="overflow-x-auto">
@@ -907,6 +927,7 @@ function JiraPanel({ onRefresh }: { onRefresh: () => void }) {
         className="w-full px-3 py-1.5 bg-purple-900/30 border border-purple-500 text-purple-300 text-xs rounded hover:bg-purple-900/40 transition disabled:opacity-40"
         disabled={loading || !status.enabled}
         onClick={handleDiscover}
+        title="Light refresh across all active branches: search Jira (rebase stories, GovCloud epics) for CVE IDs and PR links and attach them to CVEs already in the database. Does not add new CVEs — run Analyze Branch first."
       >
         {loading ? "Discovering..." : "Discover from Jira"}
       </button>
@@ -1178,6 +1199,7 @@ function ScanControls({
           className="w-full px-3 py-2 bg-terminal-green/20 border border-terminal-green text-terminal-green text-xs rounded hover:bg-terminal-green/30 transition disabled:opacity-40"
           disabled={analyzing || !selectedBranch}
           onClick={doAnalyze}
+          title="Full scan of the selected branch: find open Jira Vulnerability tickets for it, enrich each CVE with analyze-cve (needs CURSOR_API_KEY), then classify the fix type and estimate effort. Results fill the matrix."
         >
           {analyzing ? "Analyzing…" : "Analyze Branch"}
         </button>
@@ -1196,6 +1218,7 @@ function ScanControls({
             className="flex-1 px-3 py-1.5 bg-terminal-surface border border-terminal-border text-terminal-text text-xs rounded hover:bg-terminal-border/40 transition disabled:opacity-40"
             disabled={analyzing || !!actionLoading}
             onClick={() => doAction("sync", () => api.syncBranches())}
+            title="Copy the branch list (active flag, OCP version, support dates) from releases.yaml into the database. Does not scan anything."
           >
             {actionLoading === "sync" ? "Syncing..." : "Sync Branches"}
           </button>
@@ -1203,6 +1226,7 @@ function ScanControls({
             className="flex-1 px-3 py-1.5 bg-purple-900/30 border border-purple-500 text-purple-300 text-xs rounded hover:bg-purple-900/40 transition disabled:opacity-40"
             disabled={analyzing || !!actionLoading}
             onClick={() => doAction("plan", () => api.generatePlan())}
+            title="Build a release schedule from the CVEs already in the database, using the effort and urgency rules in releases.yaml. Shown on the Release Plan and Report tabs."
           >
             {actionLoading === "plan" ? "Generating..." : "Generate Plan"}
           </button>
@@ -1225,7 +1249,7 @@ function ScanControls({
 }
 
 // ─── Main App ────────────────────────────────────────────────
-type Tab = "matrix" | "effort" | "plan" | "report";
+type Tab = "matrix" | "effort" | "plan" | "report" | "zstream";
 
 export default function App() {
   const [tab, setTab] = useState<Tab>("matrix");
@@ -1239,6 +1263,8 @@ export default function App() {
   const [scanHistoryKey, setScanHistoryKey] = useState(0);
   const [jiraBaseUrl, setJiraBaseUrl] = useState("https://redhat.atlassian.net");
   const [scanProgress, setScanProgress] = useState<ScanProgressMsg | null>(null);
+  const [zRuns, setZRuns] = useState<ZStreamRunSummary[]>([]);
+  const [zVersion, setZVersion] = useState<string>("");
   const branchInitialized = useRef(false);
   const branchSyncInFlight = useRef<Promise<void> | null>(null);
 
@@ -1282,6 +1308,22 @@ export default function App() {
     }
   }, [selectedBranch]);
 
+  // Z-stream runs drive the header version selector on that tab.
+  const loadZRuns = useCallback((list: ZStreamRunSummary[]) => {
+    setZRuns(list);
+    setZVersion((cur) =>
+      cur && list.some((r) => r.version === cur)
+        ? cur
+        : list.length > 0
+          ? list[0].version
+          : "",
+    );
+  }, []);
+
+  useEffect(() => {
+    api.getZStreamRuns().then(loadZRuns).catch(() => {});
+  }, [loadZRuns]);
+
   useEffect(() => {
     loadBranches();
     api.getConfig().then((cfg) => {
@@ -1305,6 +1347,7 @@ export default function App() {
     { key: "effort", label: "Effort Summary" },
     { key: "plan", label: "Release Plan" },
     { key: "report", label: "Report" },
+    { key: "zstream", label: "Z-Stream Automation" },
   ];
 
   return (
@@ -1321,17 +1364,39 @@ export default function App() {
           </span>
         </div>
         <div className="flex items-center gap-4">
-          <BranchSelector
-            branches={branches}
-            selected={selectedBranch}
-            onChange={setSelectedBranch}
-          />
+          {tab === "zstream" ? (
+            <div className="flex items-center gap-2">
+              <span className="text-[10px] text-terminal-muted uppercase tracking-wider">
+                CM version
+              </span>
+              <select
+                value={zVersion}
+                onChange={(e) => setZVersion(e.target.value)}
+                className="px-3 py-1.5 bg-terminal-surface border border-terminal-border rounded text-sm text-terminal-text hover:border-terminal-accent focus:border-terminal-accent focus:outline-none transition"
+              >
+                {zRuns.length === 0 && <option value="">No automations</option>}
+                {zRuns.map((r) => (
+                  <option key={r.version} value={r.version}>
+                    v{r.version}
+                    {r.branch_name ? ` · ${r.branch_name}` : ""}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : (
+            <BranchSelector
+              branches={branches}
+              selected={selectedBranch}
+              onChange={setSelectedBranch}
+            />
+          )}
           <div className="text-xs text-terminal-muted">CM-1217 POC v5</div>
         </div>
       </header>
 
       <div className="flex-1 flex flex-col lg:flex-row">
-        {/* Sidebar */}
+        {/* Sidebar — scan/Jira actions only apply to the CVE Matrix dashboard */}
+        {tab === "matrix" && (
         <aside className="w-full lg:w-80 border-b lg:border-b-0 lg:border-r border-terminal-border bg-terminal-surface/30 p-4 space-y-4 overflow-y-auto">
           <h2 className="text-sm font-bold text-terminal-muted uppercase tracking-wider">
             Actions
@@ -1386,23 +1451,29 @@ export default function App() {
             <ConfigView />
           </div>
         </aside>
+        )}
 
         {/* Main content */}
         <main className="flex-1 p-6 space-y-4 overflow-hidden relative">
           <AnalysisOverlay progress={scanProgress} />
-          <nav className="flex gap-1 border-b border-terminal-border pb-px">
+          <nav className="flex items-end gap-1 border-b border-terminal-border pb-px">
             {tabs.map((t) => (
-              <button
-                key={t.key}
-                className={`px-4 py-2 text-sm font-medium rounded-t transition ${
-                  tab === t.key
-                    ? "bg-terminal-surface text-terminal-accent border border-b-0 border-terminal-border"
-                    : "text-terminal-muted hover:text-terminal-text"
-                }`}
-                onClick={() => setTab(t.key)}
-              >
-                {t.label}
-              </button>
+              <div key={t.key} className="flex items-end">
+                {/* Visual break between Release Planner views and Z-Stream */}
+                {t.key === "zstream" && (
+                  <span className="mx-3 mb-2 h-4 w-px bg-terminal-border" />
+                )}
+                <button
+                  className={`px-4 py-2 text-sm font-medium rounded-t transition ${
+                    tab === t.key
+                      ? "bg-terminal-surface text-terminal-accent border border-b-0 border-terminal-border"
+                      : "text-terminal-muted hover:text-terminal-text"
+                  }`}
+                  onClick={() => setTab(t.key)}
+                >
+                  {t.label}
+                </button>
+              </div>
             ))}
           </nav>
 
@@ -1419,6 +1490,14 @@ export default function App() {
             {tab === "effort" && <EffortSummary data={effort} />}
             {tab === "plan" && <ReleasePlan data={plan} />}
             {tab === "report" && <ReportView />}
+            {tab === "zstream" && (
+              <ZStreamAutomation
+                branches={branches}
+                jiraBaseUrl={jiraBaseUrl}
+                selectedVersion={zVersion}
+                onVersionsChange={loadZRuns}
+              />
+            )}
           </div>
         </main>
       </div>
