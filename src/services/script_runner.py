@@ -45,7 +45,11 @@ def line_level(line: str) -> str:
 
 
 def automation_root() -> Path:
-    """Root of the z-stream-automation workspace (holds releases/, scripts/)."""
+    """Root of the automation workspace (holds releases/, schema/, scripts/art).
+
+    Defaults to the in-repo automation/ folder; zstream.scripts_repo_path can
+    point elsewhere (relative paths resolve from this project's root).
+    """
     cfg = get_settings().zstream
     base = Path(cfg.scripts_repo_path) if cfg.scripts_repo_path else _PROJECT_ROOT
     if not base.is_absolute():

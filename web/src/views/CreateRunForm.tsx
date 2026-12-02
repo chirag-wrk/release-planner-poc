@@ -13,8 +13,6 @@ export default function CreateRunForm({
 }) {
   const [version, setVersion] = useState("");
   const [branch, setBranch] = useState("");
-  const [upstream, setUpstream] = useState("");
-  const [istioCsr, setIstioCsr] = useState("");
   const [prevVersion, setPrevVersion] = useState("");
   const [channel, setChannel] = useState("");
   const [replaces, setReplaces] = useState("");
@@ -52,6 +50,10 @@ export default function CreateRunForm({
       setErr("Version is required");
       return;
     }
+    if (!branch) {
+      setErr("Release branch is required");
+      return;
+    }
     setBusy(true);
     setErr(null);
     try {
@@ -60,8 +62,6 @@ export default function CreateRunForm({
         branch_name: branch,
         channel,
         replaces_csv: replaces,
-        upstream_version: upstream,
-        istio_csr_version: istioCsr,
         previous_version: prevVersion,
         ocp_versions: ocp.split(",").map((s) => s.trim()).filter(Boolean),
         target_date: targetDate || null,
@@ -83,8 +83,9 @@ export default function CreateRunForm({
         <h2 className="text-base font-bold text-terminal-text">Create Release Tracker</h2>
         <p className="text-xs text-terminal-muted mt-1">
           Starts a new z-stream automation. One automation per operator version.
-          The component versions below are reused by the rebase step and the
-          generated release-state.yaml.
+          The cert-manager and istio-csr versions are not entered here — step 0
+          (Rebase Check) reads them from the release branch and finds any newer
+          upstream patch.
         </p>
       </div>
 
@@ -99,7 +100,7 @@ export default function CreateRunForm({
           />
         </div>
         <div>
-          <label className={labelCls}>Release branch</label>
+          <label className={labelCls}>Release branch *</label>
           <select className={inputCls} value={branch} onChange={(e) => setBranch(e.target.value)}>
             <option value="">— select —</option>
             {branches.map((b) => (
@@ -116,24 +117,6 @@ export default function CreateRunForm({
             placeholder="1.18.1"
             value={prevVersion}
             onChange={(e) => setPrevVersion(e.target.value)}
-          />
-        </div>
-        <div>
-          <label className={labelCls}>Upstream cert-manager version</label>
-          <input
-            className={inputCls}
-            placeholder="1.18.6"
-            value={upstream}
-            onChange={(e) => setUpstream(e.target.value)}
-          />
-        </div>
-        <div>
-          <label className={labelCls}>istio-csr version</label>
-          <input
-            className={inputCls}
-            placeholder="0.16.0"
-            value={istioCsr}
-            onChange={(e) => setIstioCsr(e.target.value)}
           />
         </div>
         <div>

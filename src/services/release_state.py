@@ -1,4 +1,4 @@
-"""release-state.yaml management for the z-stream-automation workspace.
+"""release-state.yaml management for the automation/ workspace.
 
 The ART scripts are all driven by `releases/<release>/release-state.yaml`
 (schema v2). This module renders that file from a ZStreamRun and resolves
@@ -66,6 +66,17 @@ def _minor(version: str) -> str:
     return f"{parts[0]}.{parts[1]}" if len(parts) >= 2 else version
 
 
+def go_version_for(branch_name: str) -> str:
+    """Go major.minor for a release branch from zstream.go_versions in config.
+
+    e.g. {"cert-manager-1.19": "1.25"}; "" when not configured.
+    """
+    try:
+        return str(get_settings().zstream.go_versions.get(branch_name, "")).strip()
+    except Exception:  # noqa: BLE001 - settings unavailable (e.g. tests)
+        return ""
+
+
 def render_state(run) -> str:
     """Render a schema v2 release-state.yaml from a ZStreamRun.
 
@@ -87,17 +98,40 @@ def render_state(run) -> str:
             return " []"
         return "\n" + "\n".join(f'{indent}- "{i}"' for i in items)
 
+    # Schema v2 requires `type` on every cves_to_fix entry. direct_bump is the
+    # common case; the comment flags it for review (replace_sustaining,
+    # go_stdlib, rpm, false_positive, deferred are the alternatives).
     cves_block = " []"
     if selected:
-        cves_block = "\n" + "\n".join(f"  - id: {c}" for c in selected)
+        cves_block = "\n" + "\n".join(
+            f"  - id: {c}\n    type: direct_bump   # confirm: direct_bump | "
+            "replace_sustaining | go_stdlib | rpm | false_positive | deferred"
+            for c in selected
+        )
 
     # The schema requires strings here, so emit TODO markers rather than null
     # for values the dashboard cannot know. They are not <PLACEHOLDER> style,
     # so the scripts still treat the file as live; fill them before running.
     todo = "TODO"
     jira = run.jira_key or todo
-    upstream = run.upstream_version or todo
+
+    def ver(value: str | None) -> str:
+        value = (value or "").strip()
+        return value if value else todo
+
+    # current = what is shipped now, new = this z-stream's target. The rebase
+    # check fills previous_* (current pin) and *_version (z-stream target).
+    cm_new = ver(getattr(run, "upstream_version", ""))
+    cm_cur = ver(getattr(run, "previous_upstream_version", "") or getattr(run, "upstream_version", ""))
+    csr_new = ver(getattr(run, "istio_csr_version", ""))
+    csr_cur = ver(getattr(run, "previous_istio_csr_version", "") or getattr(run, "istio_csr_version", ""))
     operator_prev = f"v{prev}" if prev else todo
+
+    # Go toolchain differs per stream; read it from config instead of
+    # hardcoding. Unknown -> TODO (check-ocp-build-data.sh compares it with
+    # ocp-build-data vars.GO_LATEST and tells you the right value).
+    go_version = go_version_for(run.branch_name or f"cert-manager-{minor}") or todo
+    go_builder = f"rhel_9.4_golang_{go_version}" if go_version != todo else todo
 
     phases = "\n\n".join(
         f"  {name}:\n    status: pending\n    completed_at: null\n"
@@ -121,8 +155,8 @@ art_group: cert-manager-{minor}
 art_branch: {run.branch_name or f"cert-manager-{minor}"}
 branch: release-{minor}
 operator_branch: {run.branch_name or f"cert-manager-{minor}"}
-go_version: "1.25"
-go_builder: rhel_9.4_golang_1.25
+go_version: "{go_version}"
+go_builder: {go_builder}
 jira_ticket: {jira}
 created_at: null
 updated_at: null
@@ -137,15 +171,17 @@ shipment_mr_url: null
 qe_report: null
 
 versions:
+  # Operand image tags (e.g. v1.19.6-2) differ from upstream versions — check
+  # them against the registry before running the ART scripts.
   jetstack-cert-manager:
-    current: {upstream}
-    new: {upstream}
+    current: {cm_cur}
+    new: {cm_new}
   jetstack-cert-manager-acmesolver:
-    current: {upstream}
-    new: {upstream}
+    current: {cm_cur}
+    new: {cm_new}
   cert-manager-istio-csr:
-    current: {todo}
-    new: {todo}
+    current: {csr_cur}
+    new: {csr_new}
   cert-manager-operator:
     current: {operator_prev}
     new: v{version}

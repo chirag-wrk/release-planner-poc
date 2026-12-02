@@ -29,15 +29,23 @@
     "api_token": "<your-atlassian-api-token>"
   },
   "zstream": {
-    "scripts_repo_path": "../z-stream-automation",
+    "scripts_repo_path": "automation",
     "python_bin": "python3",
     "timeout_s": 3600,
     "safe_mode": true,
     "repo_dirs": {
       "cert-manager-operator": "",
       "ocp-build-data": "",
-      "cert-manager-operator-release": ""
+      "cert-manager-operator-release": "",
+      "jetstack-cert-manager": "",
+      "cert-manager-istio-csr": ""
     },
+    "fork_remote": "fork",
+    "go_versions": {
+      "cert-manager-1.19": "1.25",
+      "cert-manager-1.20": "1.26"
+    },
+    "rebase_pr_components": ["cert-manager"],
     "rebase_repos": {
       "cert-manager": {
         "upstream": "cert-manager/cert-manager",
@@ -54,6 +62,7 @@
     },
     "scripts": {
       "rebase_check": "scripts/check_rebase.py",
+      "rebase_pr": "scripts/art/rebase-operand.sh",
       "rebase_automation": "rebase_automation.sh",
       "validate_state": "scripts/validate-release-state.sh",
       "cve_analysis": "scripts/analyze_cve_comments.py",

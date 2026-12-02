@@ -1,16 +1,27 @@
 #!/usr/bin/env python3
-"""Check whether a rebase is available for each cert-manager component.
+"""Check whether a z-stream rebase is available for each cert-manager component.
 
-Read-only discovery. For every configured component it compares the newest
-upstream release tag with the version currently pinned downstream, and
-reports whether a rebase is available plus the version to rebase onto.
+Read-only discovery. For every configured component it reads the version
+pinned downstream (Makefile on the release branch) and compares it with the
+newest upstream release tag ON THE SAME X.Y LINE.
 
-This runs BEFORE the release tracker is filled in: its output is what tells
-you the cert-manager / istio-csr versions for this z-stream.
+A z-stream never changes a component's minor version, so only patch releases
+of the pinned line count as a rebase target. For cert-manager v1.18.6 only
+v1.18.* tags are candidates; for istio-csr v0.14.2 only v0.14.*. A newer
+minor (e.g. v1.21.3) is reported as information (`latest_any`) but never
+sets `rebase_available` and is never written to the release tracker.
+
+The line is, in order of precedence:
+  1. --minor X.Y (with --component; applies to every checked component otherwise)
+  2. zstream.rebase_repos.<name>.minor in config.json
+  3. the X.Y of the version currently pinned downstream (default)
+
+If the downstream version cannot be read and no line is configured, the
+component is reported as "unknown" and no target version is suggested.
 
 Usage:
   check_rebase.py --config config.json [--branch cert-manager-1.19]
-                  [--component cert-manager]
+                  [--component cert-manager] [--minor 1.19]
 
 Emits:
   ::artifact:: {"components": [...], "rebase_available": true, ...}
@@ -56,24 +67,95 @@ def parse_semver(tag: str) -> tuple[int, int, int] | None:
     return (int(m.group(1)), int(m.group(2)), int(m.group(3))) if m else None
 
 
-def latest_upstream(repo: str, token: str, minor: str = "") -> str:
-    """Newest semver tag in `repo`, optionally constrained to a X.Y line."""
+def line_of(version: str) -> str:
+    """'v1.18.6' -> '1.18'; '' for anything that is not X.Y.Z."""
+    parsed = parse_semver(version)
+    return f"{parsed[0]}.{parsed[1]}" if parsed else ""
+
+
+def normalize_line(minor: str) -> str:
+    """Accept '1.18', 'v1.18' or '1.18.x' and return '1.18' ('' if invalid)."""
+    m = re.match(r"^v?(\d+)\.(\d+)(?:\.x)?$", (minor or "").strip())
+    return f"{m.group(1)}.{m.group(2)}" if m else ""
+
+
+def fetch_tags(repo: str, token: str) -> list[str] | None:
+    """Tag names for `repo` (first 100, newest first), or None on API error."""
     tags = _get(f"{GITHUB_API}/repos/{repo}/tags?per_page=100", token)
     if not isinstance(tags, list):
-        return ""
+        return None
+    return [t.get("name", "") for t in tags if isinstance(t, dict)]
 
+
+def newest(tags: list[str], line: str = "") -> str:
+    """Highest plain vX.Y.Z tag, optionally constrained to an X.Y line."""
     best: tuple[int, int, int] | None = None
     best_tag = ""
-    for t in tags:
-        name = t.get("name", "") if isinstance(t, dict) else ""
+    for name in tags:
         parsed = parse_semver(name)
         if not parsed:
             continue
-        if minor and f"{parsed[0]}.{parsed[1]}" != minor:
+        if line and f"{parsed[0]}.{parsed[1]}" != line:
             continue
         if best is None or parsed > best:
             best, best_tag = parsed, name
     return best_tag
+
+
+def latest_upstream(repo: str, token: str, minor: str = "") -> str:
+    """Newest semver tag in `repo`, optionally constrained to a X.Y line."""
+    tags = fetch_tags(repo, token)
+    return newest(tags, normalize_line(minor)) if tags else ""
+
+
+def evaluate(current: str, tags: list[str] | None, line_override: str = "") -> dict:
+    """Decide the z-stream rebase result for one component.
+
+    Pure function (no I/O) so it can be unit tested.
+    """
+    line = normalize_line(line_override) or line_of(current)
+    latest_any = newest(tags) if tags else ""
+    latest = newest(tags, line) if (tags and line) else ""
+
+    cur_p, lat_p = parse_semver(current), parse_semver(latest)
+    if not tags:
+        state, available = "unknown", False
+        reason = "upstream tags could not be read"
+    elif not line:
+        state, available = "unknown", False
+        reason = "downstream version could not be read and no minor line is configured"
+        latest = ""
+    elif not cur_p:
+        # Line is configured but the pinned version is unreadable: report the
+        # candidate for information, but never claim a rebase is available.
+        state, available = "unknown", False
+        reason = "downstream version could not be read"
+    elif not lat_p:
+        state, available = "unknown", False
+        reason = f"no upstream v{line}.* release found"
+    elif lat_p > cur_p:
+        state, available = "rebase available", True
+        reason = ""
+    else:
+        state, available = "up to date", False
+        reason = ""
+
+    newer_minor = ""
+    any_p = parse_semver(latest_any)
+    if line and any_p and f"{any_p[0]}.{any_p[1]}" != line and (
+        not lat_p or any_p > lat_p
+    ):
+        newer_minor = latest_any
+
+    return {
+        "line": line,
+        "latest": latest,
+        "latest_any": latest_any,
+        "newer_minor": newer_minor,
+        "state": state,
+        "rebase_available": available,
+        "reason": reason,
+    }
 
 
 def current_downstream(repo: str, branch: str, var: str, token: str) -> str:
@@ -131,46 +213,56 @@ def main() -> int:
         if not upstream:
             log(f"[WARNING] {name}: no upstream repo configured, skipped")
             continue
+        if minor and not normalize_line(minor):
+            log(f"[ERROR] {name}: invalid minor line '{minor}' (want X.Y)")
+            return 2
 
-        latest = latest_upstream(upstream, token, minor)
         current = (
             current_downstream(downstream, branch, var, token)
             if downstream and var and branch
             else ""
         )
+        res = evaluate(current, fetch_tags(upstream, token), minor)
+        any_available = any_available or res["rebase_available"]
 
-        lat_p, cur_p = parse_semver(latest), parse_semver(current)
-        available = bool(lat_p and cur_p and lat_p > cur_p) or bool(
-            latest and not current
-        )
-        any_available = any_available or available
-
-        state = (
-            "REBASE AVAILABLE" if available
-            else "up to date" if latest and current
-            else "unknown"
-        )
+        line_label = f"{res['line']}.x" if res["line"] else "?"
         log(
-            f"[INFO]   {name:24} current={current or '?':12} "
-            f"latest={latest or '?':12} {state}"
+            f"[INFO]   {name:16} line={line_label:8} current={current or '?':12} "
+            f"latest={res['latest'] or '?':12} "
+            f"{res['state'].upper() if res['rebase_available'] else res['state']}"
         )
+        if res["reason"]:
+            log(f"[WARNING]   {name}: {res['reason']}")
+        if res["newer_minor"]:
+            log(
+                f"[INFO]     {name}: newer minor {res['newer_minor']} exists "
+                "(y-stream — not a z-stream rebase target, ignored)"
+            )
         results.append({
             "name": name,
             "upstream_repo": upstream,
             "downstream_repo": downstream,
+            "line": res["line"],
             "current": current.lstrip("v"),
-            "latest": latest.lstrip("v"),
-            "rebase_available": available,
+            "latest": res["latest"].lstrip("v"),
+            "latest_any": res["latest_any"].lstrip("v"),
+            "newer_minor": res["newer_minor"].lstrip("v"),
+            "state": res["state"],
+            "rebase_available": res["rebase_available"],
         })
 
     if not results:
         log("[ERROR] No components checked")
         return 1
 
-    log(
-        f"[SUCCESS] Checked {len(results)} component(s) — "
-        f"{'rebase available' if any_available else 'all up to date'}"
-    )
+    unknown = [r["name"] for r in results if r["state"] == "unknown"]
+    if any_available:
+        summary = "z-stream rebase available"
+    elif unknown:
+        summary = f"no rebase found, but could not check: {', '.join(unknown)}"
+    else:
+        summary = "all up to date on their z-stream line"
+    log(f"[SUCCESS] Checked {len(results)} component(s) — {summary}")
     artifact(components=results, rebase_available=any_available)
     return 0
 

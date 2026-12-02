@@ -1,0 +1,157 @@
+# GENERIC TEMPLATE — do not use as a live release state.
+# Copy + fill when starting a release:
+#
+#   mkdir -p releases/cm-X.Y.Z
+#   cp schema/release-state.template.yaml releases/cm-X.Y.Z/release-state.yaml
+#   # then replace every <PLACEHOLDER> with concrete values
+#
+# schema_version: "2" — ART path (CM-1543)
+# CM-1508
+
+schema_version: "2"
+
+# Identity — filled at release start
+release: <RELEASE>                   # e.g. cm-1.19.3
+art_group: <ART_GROUP>               # e.g. cert-manager-1.19
+art_branch: <ART_BRANCH>             # e.g. cert-manager-1.19
+branch: <BRANCH>                     # e.g. release-1.19 (operand repos)
+operator_branch: <OPERATOR_BRANCH>   # e.g. cert-manager-1.19
+go_version: "<GO_VERSION>"           # e.g. "1.25"
+go_builder: <GO_BUILDER>             # e.g. rhel_9.4_golang_1.25
+jira_ticket: <JIRA_TICKET>           # e.g. CM-1216
+created_at: null
+updated_at: null
+
+channels: []
+# Example: [stable-v1.19]
+
+ocp_versions: []
+# Example: ["4.18", "4.19", "4.20", "4.21", "4.22"]
+
+catalog_versions: []
+# Optional QE verify: [v4.18, v4.19, v4.20, v4.21, v4.22]
+
+shipment_mr_url: null
+qe_report: null
+
+versions:
+  jetstack-cert-manager:
+    current: <JETSTACK_CURRENT>
+    new: <JETSTACK_NEW>
+  jetstack-cert-manager-acmesolver:
+    current: <ACMESOLVER_CURRENT>
+    new: <ACMESOLVER_NEW>
+  cert-manager-istio-csr:
+    current: <ISTIOCSR_CURRENT>
+    new: <ISTIOCSR_NEW>
+  cert-manager-operator:
+    current: <OPERATOR_CURRENT>
+    new: <OPERATOR_NEW>
+  cert-manager-operator-bundle:
+    current: <BUNDLE_CURRENT>
+    new: <BUNDLE_NEW>
+
+cves_to_fix: []
+
+phase_dependencies:
+  cve_prs: [art_contract]
+  version_bump: [cve_prs]
+  art_files: [version_bump]
+  ocp_build_data: [art_files]
+  art_build: [ocp_build_data]
+  dashboard: [art_build]
+  stage_release: [dashboard]
+  stage_green: [stage_release]
+  qe: [stage_green]
+  shipment_mr: [qe]
+  prod: [shipment_mr]
+  jira: [prod]
+
+phases:
+  art_contract:
+    status: pending
+    completed_at: null
+    approved_by: null
+    notes: null
+
+  cve_prs:
+    status: pending
+    completed_at: null
+    approved_by: null
+    prs: []
+
+  version_bump:
+    status: pending
+    completed_at: null
+    approved_by: null
+    pr_url: null
+    tag_collision_check: null
+
+  art_files:
+    status: pending
+    completed_at: null
+    approved_by: null
+    notes: null
+
+  ocp_build_data:
+    status: pending
+    completed_at: null
+    approved_by: null
+    pr_url: null
+    notes: null
+
+  art_build:
+    status: pending
+    completed_at: null
+    approved_by: null
+    notes: null
+
+  dashboard:
+    status: pending
+    completed_at: null
+    approved_by: null
+    build_pullspecs: {}
+
+  stage_release:
+    status: pending
+    completed_at: null
+    approved_by: null
+    notes: null
+
+  stage_green:
+    status: pending
+    completed_at: null
+    approved_by: null
+    staged_digests:
+      operator: null
+      jetstack: null
+      acmesolver: null
+      istio-csr: null
+      bundle: null
+      trust-manager: null
+    staged_bundle_digest: null
+    staged_index_pullspec: null
+
+  qe:
+    status: pending
+    completed_at: null
+    approved_by: null
+    report: null
+
+  shipment_mr:
+    status: pending
+    completed_at: null
+    approved_by: null
+    mr_url: null
+
+  prod:
+    status: pending
+    completed_at: null
+    approved_by: null
+    notes: null
+
+  jira:
+    status: pending
+    completed_at: null
+    approved_by: null
+    comment_urls: []

@@ -51,11 +51,7 @@ def _loads(raw: str, fallback):
 
 def _stage_out(stage: ZStreamStage, all_stages: list[ZStreamStage]) -> ZStreamStageOut:
     sdef = pipeline.STAGE_BY_KEY.get(stage.stage_key)
-    title = sdef.title if sdef else stage.stage_key
-    if sdef and sdef.kind == "group" and stage.sub_key:
-        title = next(
-            (t for sub, t, _sk in sdef.sub_stages if sub == stage.sub_key), stage.sub_key
-        )
+    title = pipeline.stage_title(sdef, stage.sub_key) if sdef else stage.stage_key
     script_key = pipeline.script_key_for(sdef, stage.sub_key) if sdef else ""
     return ZStreamStageOut(
         id=stage.id,
@@ -117,8 +113,15 @@ async def list_scripts():
     cfg = get_settings().zstream
     out: list[ZStreamScriptInfo] = []
     for sdef in pipeline.STAGES:
-        if sdef.sub_stages:
-            for sub_key, title, script_key in sdef.sub_stages:
+        if sdef.sub_stages or sdef.actions:
+            if sdef.script_key:
+                out.append(ZStreamScriptInfo(
+                    key=sdef.script_key,
+                    title=sdef.title,
+                    path=cfg.scripts.get(sdef.script_key, ""),
+                    available=script_available(sdef.script_key),
+                ))
+            for sub_key, title, script_key in (*sdef.sub_stages, *sdef.actions):
                 if not script_key:
                     continue
                 out.append(ZStreamScriptInfo(
@@ -163,6 +166,7 @@ async def preflight():
         "automation_root": str(root),
         "automation_root_exists": root.exists(),
         "safe_mode": get_settings().zstream.safe_mode,
+        "rebase_pr_components": get_settings().zstream.rebase_pr_components,
         "tools": checks,
         "missing_required": [
             c["name"] for c in checks if not c["available"] and c["name"] in ("yq", "jq", "git")

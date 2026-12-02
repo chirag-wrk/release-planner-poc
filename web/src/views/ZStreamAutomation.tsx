@@ -267,7 +267,8 @@ export default function ZStreamAutomation({
   }
 
   const stagesFor = (key: string) => run.stages.filter((s) => s.stage_key === key);
-  const single = (key: string) => stagesFor(key)[0];
+  // The main row of a non-group stage (action rows like rebase PRs have a sub_key).
+  const single = (key: string) => stagesFor(key).find((s) => !s.sub_key) || stagesFor(key)[0];
   const stepIndex = (key: string) => run.stages.findIndex((s) => s.stage_key === key);
 
   const renderStep = () => {
@@ -277,11 +278,20 @@ export default function ZStreamAutomation({
 
     if (step === "rebase_check") {
       const s = single("rebase_check");
+      const prStages = Object.fromEntries(
+        stagesFor("rebase_check")
+          .filter((x) => x.sub_key.startsWith("pr_"))
+          .map((x) => [x.sub_key.slice("pr_".length), x]),
+      );
       return s ? (
         <RebaseCheckPanel
           run={run}
           stage={s}
+          prStages={prStages}
+          prComponents={preflight?.rebase_pr_components ?? ["cert-manager"]}
+          safeMode={preflight?.safe_mode ?? true}
           liveLines={logs[logKey("rebase_check", "")] || []}
+          liveLogs={logs}
           onChanged={refresh}
         />
       ) : null;
@@ -437,8 +447,10 @@ export default function ZStreamAutomation({
       {preflight && !preflight.automation_root_exists && (
         <div className="bg-terminal-red/10 border border-terminal-red/50 text-terminal-red px-3 py-2 rounded text-xs">
           Automation workspace not found at{" "}
-          <span className="font-mono">{preflight.automation_root}</span> — set
-          <span className="font-mono"> zstream.scripts_repo_path</span> in config.json.
+          <span className="font-mono">{preflight.automation_root}</span> — it ships in
+          this repo as <span className="font-mono">automation/</span>; set
+          <span className="font-mono"> zstream.scripts_repo_path</span> to{" "}
+          <span className="font-mono">"automation"</span> in config.json.
         </div>
       )}
 

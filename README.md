@@ -1,67 +1,162 @@
-# Cert-Manager Z-Stream Release Planner POC
+# Cert-Manager Release Planner & Z-Stream Automation
 
-A proof-of-concept tool for automating cert-manager z-stream release planning. Discovers CVEs from Jira Vulnerability tickets and govulncheck, classifies fix complexity, estimates engineering effort, and generates a suggested release schedule.
+One web dashboard for cert-manager-operator z-stream releases:
 
-**Jira:** CM-1217 | **Epic:** CM-1143 | **Sprint:** OAPE Sprint 293
+- **Release Planner** tabs (CVE Matrix, Effort Summary, Release Plan, Report):
+  find the CVEs affecting each release branch (from Jira), classify how hard
+  each fix is, estimate effort and suggest a release schedule.
+- **Z-Stream Automation** tab: a guided, step-by-step release (rebase check →
+  tracker → CVEs → release-state.yaml → version bump PR → ART prep checks →
+  ART handoff → QE → shipment MR → production). It runs the scripts in
+  [`automation/`](automation/README.md) and shows their logs live.
 
-## Quick Start
+**Jira:** CM-1217, CM-1543 | **Epic:** CM-1143
 
-```bash
-# Install dependencies
-pip install -r requirements.txt
+## Repository layout
 
-# Import cached CVE evidence and run full pipeline
-python -m src.cli.main run --evidence ~/cm-1222-evidence-20260805/operator-analyze-cve --output release-plan.md
-
-# Or step by step:
-python -m src.cli.main config show
-python -m src.cli.main import ~/cm-1222-evidence-20260805/operator-analyze-cve
-python -m src.cli.main classify
-python -m src.cli.main estimate
-python -m src.cli.main plan
-python -m src.cli.main matrix
-python -m src.cli.main report --output release-plan.md
+```
+release-planner-poc/
+├── src/            # FastAPI backend (API, pipeline, Jira, script runner)
+├── web/            # React dashboard
+├── scripts/        # dashboard helpers (check_rebase.py, analyze_cve_comments.py)
+├── automation/     # ART release automation: scripts/art/*.sh, schema/, releases/, skills/
+├── tests/          # pytest
+├── config.json.template   # copy to config.json (git-ignored, holds tokens)
+└── releases.yaml   # release branches, Jira JQL, effort/urgency rules
 ```
 
-## Web Dashboard
+## 1. One-time setup
+
+### 1.1 Tools
+
+| Tool | Needed for |
+|------|------------|
+| Python 3.10+, Node.js 18+ / npm, `git` | backend, dashboard |
+| `yq` — **mikefarah v4** (`yq --version` must say mikefarah) | every ART script |
+| `jq` | ART scripts |
+| `gh` (GitHub CLI, `gh auth login`) | opens PRs automatically; without it a link is printed |
+| `skopeo` + `skopeo login registry.redhat.io` | tag collision check in the version bump |
+| `trivy`, `podman`, `go`, `oc` | QE step only |
+
+The Z-Stream tab shows a red banner if a required tool is missing.
+
+### 1.2 Install
 
 ```bash
-# Install dependencies
+git clone git@github.com:sakshiep1/release-planner-poc.git
+cd release-planner-poc
+python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-pip install cursor-sdk   # optional, for Full Analysis
-
-# Set Jira credentials in config.json (or via env vars — env overrides config)
-# Also set jira.enabled: true in releases.yaml
-
-# Start backend API
-uvicorn src.main:app --reload --host 0.0.0.0 --port 8000
-
-# Start frontend (in another terminal)
-cd web && npm install && npm run dev   # http://localhost:5173
+(cd web && npm install)
 ```
 
-Or use `make dev` to start both.
+### 1.3 Configure
 
-### Prerequisites
+```bash
+cp config.json.template config.json     # git-ignored — never commit it
+```
 
-| Tool | Purpose |
-|------|---------|
-| Python 3.10+ | Backend |
-| `JIRA_EMAIL` + `JIRA_TOKEN` + `JIRA_BASE_URL` | Jira CVE discovery (Quick Scan) |
-| `govulncheck` | Delta CVE discovery (`go install golang.org/x/vuln/cmd/govulncheck@latest`) |
-| `git` | Branch checkout / auto-clone |
-| `CURSOR_API_KEY` | Full Analysis only (analyze-cve via Cursor SDK) |
-| Compliance plugin | ai-helpers `compliance:analyze-cve` skill for Full Analysis |
+| `config.json` key | What to put |
+|-----|-------------|
+| `jira.email`, `jira.api_token` | Red Hat Jira email + Atlassian API token |
+| `zstream.credentials.github_token` | GitHub token (avoids API rate limits) |
+| `zstream.repo_dirs.cert-manager-operator` | Clone of `openshift/cert-manager-operator` (version PR, ART file check) |
+| `zstream.repo_dirs.jetstack-cert-manager` | Clone of `openshift/jetstack-cert-manager` (Raise rebase PR) |
+| `zstream.repo_dirs.ocp-build-data` | Optional clone of `openshift-eng/ocp-build-data` |
+| `zstream.repo_dirs.cert-manager-operator-release` | Clone of `cert-manager-operator-release` (QE step) |
+| `zstream.fork_remote` | Remote name pointing at **your fork** in those clones (default `fork`) |
+| `zstream.go_versions` | Go per branch, e.g. `"cert-manager-1.20": "1.26"` (ocp-build-data `group.yml` → `vars.GO_LATEST`) |
+| `zstream.safe_mode` | `true` = all scripts dry-run (nothing pushed, no PR/Jira); `false` for a real release |
 
-> **Note:** Access to Jira Vulnerability tickets requires your account to have the
-> appropriate security level permissions in the Jira project. Contact your Jira admin
-> if you get empty results from Quick Scan.
+In `releases.yaml` set `jira.enabled: true` and `active: true` for your branches.
 
-### Scan modes
+Clone the work repos with your fork as a push remote (repeat for `jetstack-cert-manager`):
 
-- **Quick Scan (Jira)** — Queries Jira Vulnerability tickets for the selected branch (~2s). Returns real CVEs with severity, CVSS, CWE, affected images, and SLA deadlines. Maps Jira ticket status to verdicts automatically.
-- **Full Analysis** — Jira discovery + govulncheck delta scan + analyze-cve enrichment via Cursor SDK. Most complete but slowest. Configure analysis filters in `releases.yaml` under `scanner:`.
-- **govulncheck-only** — Legacy mode, runs govulncheck without Jira. All CVEs stored with UNKNOWN severity.
+```bash
+git clone https://github.com/openshift/cert-manager-operator.git ~/src/cert-manager-operator
+git -C ~/src/cert-manager-operator remote add fork git@github.com:<your-github-user>/cert-manager-operator.git
+```
+
+> Jira Vulnerability tickets are security-restricted. If the CVE Matrix stays
+> empty, ask your Jira admin for access to the CM project's security level.
+
+## 2. Run
+
+```bash
+make dev          # backend :8000, UI http://localhost:5173  (API docs: :8000/docs)
+```
+
+## 3. Release Planner tabs
+
+1. Pick a branch in the header (inactive ones are greyed; enable in `releases.yaml` + **Sync Branches**).
+2. **Analyze Branch** — Jira Vulnerability tickets for that branch → `analyze-cve` enrichment (if `CURSOR_API_KEY` is set) → fix type + effort. Fills the **CVE Matrix**; click a row for details.
+3. **Generate Plan** — schedule from those CVEs (urgency rules in `releases.yaml`) → **Release Plan** / **Report** tabs.
+4. **Discover from Jira** — attaches Jira PR links / rebase stories to CVEs already found.
+
+## 4. Running a z-stream (Z-Stream Automation tab)
+
+Click **Start automation**, enter the operator version (`1.20.2`) and release branch (`cert-manager-1.20`); channel, previous version and replaces fill in automatically. Each step unlocks when the previous required step is done:
+
+| Step | You | Runs |
+|------|-----|------|
+| 0 · Rebase Check *(optional)* | **Check rebase**; if a patch exists, **Raise rebase PR** | `scripts/check_rebase.py` (newer upstream **patch** on the same X.Y line); `automation/scripts/art/rebase-operand.sh` (merges it into `jetstack-cert-manager` `release-X.Y`, opens the PR) |
+| 1 · Release Tracker | — (created with the run) | optional Jira tracker |
+| 2 · Select & Analyze CVEs | search Jira, tick CVEs, analyze | chai-bot prompt |
+| 3 · release-state.yaml | generate, review, save | writes `automation/releases/cm-X.Y.Z/release-state.yaml` and validates it |
+| 4 · Version Bump | **Open version PR** | `bump-operator-version.sh` (new branch, Makefile/CSV/package bump, tag check, PR) |
+| 5 · ART Prep | run both checks | `check-art-files.sh`, `check-ocp-build-data.sh` |
+| 6–7 · ART handoff / Build & Stage | ask ART to build; mark done | manual |
+| 8 · QE Validation | run | `run-qe.sh` (verify → CVE compare → upgrade → e2e) |
+| 9 · Shipment MR | run | `check-shipment-mr.sh` |
+| 10 · Production | mark done when ART ships | manual |
+
+**Safe mode** (green banner, default) runs everything as a dry run. Do a full dry run first, then set `zstream.safe_mode: false` and restart the backend for the real release.
+
+## 5. Troubleshooting
+
+| Symptom | Fix |
+|---------|-----|
+| "Missing required tooling" banner | install mikefarah `yq` v4, `jq`, `git` |
+| "Script not found" | `zstream.scripts_repo_path` must be `automation`; set the `zstream.repo_dirs.*` clones |
+| Rebase check "unknown" / GitHub 403 | rate limit — set `zstream.credentials.github_token` |
+| CVE Matrix empty | click **Analyze Branch**; check `jira.enabled` and Jira security access |
+| "Raise rebase PR" disabled | set `zstream.repo_dirs.jetstack-cert-manager` and add the `fork` remote there |
+| Version PR: "uncommitted changes" | clean the operator clone (`git status`) |
+
+## 6. Reference
+
+### Z-stream rebase check (stage 0)
+
+`scripts/check_rebase.py` reads the cert-manager / istio-csr versions pinned in the
+operator `Makefile` on the release branch and looks for a newer upstream **patch**
+release on the same `X.Y` line — a z-stream never changes the minor. For
+`cert-manager-1.18` pinning `v1.18.6` / `v0.14.2`, only `v1.18.*` / `v0.14.*` tags are
+candidates. A newer minor (e.g. `v1.21.3`) is printed as information only and is
+never written to the release tracker.
+
+`zstream.rebase_repos.<name>.minor` in `config.json` overrides the line; leave it
+`""` to use the pinned version's line. Set `GITHUB_TOKEN` (or
+`zstream.credentials.github_token`) to avoid GitHub API rate limits.
+
+```bash
+python3 scripts/check_rebase.py --config config.json --branch cert-manager-1.18
+```
+
+When a patch is available, the row shows **Raise rebase PR**. It runs
+`automation/scripts/art/rebase-operand.sh`, which merges the
+upstream tag into the operand fork's `release-X.Y` on a new branch and opens a
+PR shaped like
+[jetstack-cert-manager#53](https://github.com/openshift/jetstack-cert-manager/pull/53).
+Configure in `config.json`:
+
+| Key | Meaning |
+|-----|---------|
+| `zstream.repo_dirs.jetstack-cert-manager` | Local clone of `openshift/jetstack-cert-manager` |
+| `zstream.fork_remote` | Remote in that clone pointing at your fork (default `fork`) |
+| `zstream.rebase_pr_components` | Components with a button (default `["cert-manager"]`; istio-csr normally uses dependency-bump PRs) |
+
+In safe mode the button runs `--dry-run` (previews the merge, opens nothing).
+A real rebase PR marks the CVE analysis for re-check.
 
 ### Jira credentials (`config.json`)
 
@@ -75,25 +170,21 @@ Or use `make dev` to start both.
 
 Also set `jira.enabled: true` in `releases.yaml`. Environment variables (`JIRA_EMAIL`, `JIRA_TOKEN`, `JIRA_BASE_URL`) override `config.json` if set.
 
-Set `CURSOR_API_KEY` in `config.json` under `scanner` (or env) for Full Analysis.
+Set `CURSOR_API_KEY` (env, or `scanner.cursor_api_key`) for `analyze-cve` enrichment; it also needs `pip install cursor-sdk` and the ai-helpers `compliance:analyze-cve` skill. `govulncheck` (`go install golang.org/x/vuln/cmd/govulncheck@latest`) is optional for the delta scan.
+
+### Automation scripts without the dashboard
+
+Every step's script also runs on its own from `automation/` — see
+[automation/README.md](automation/README.md) and
+[automation/scripts/README.md](automation/scripts/README.md).
+
+### CLI and evidence import
 
 ```bash
-export PATH=$PATH:$HOME/go/bin
-```
-
-```bash
-# Legacy quick start via Makefile
-make backend   # http://localhost:8000 (Swagger at /docs)
-
-# Start frontend (in another terminal)
-cd web && npm install && npm run dev   # http://localhost:5173
-
-# Import data via API
-curl -X POST http://localhost:8000/api/v1/branches/sync
-curl -X POST http://localhost:8000/api/v1/scans/import \
-  -H 'Content-Type: application/json' \
-  -d '{"evidence_path": "/home/spatidar/cm-1222-evidence-20260805/operator-analyze-cve"}'
-curl -X POST http://localhost:8000/api/v1/plan/generate
+python -m src.cli.main config show
+python -m src.cli.main import <path/to/analyze-cve-evidence-dir>
+python -m src.cli.main classify && python -m src.cli.main estimate && python -m src.cli.main plan
+python -m src.cli.main report --output release-plan.md
 ```
 
 ## Architecture
@@ -136,11 +227,20 @@ Set `CURSOR_API_KEY` in your shell for Full Analysis. Leave `scanner.cursor_api_
 | `/api/v1/report` | GET | Markdown report |
 | `/api/v1/scans/import` | POST | Import cached evidence |
 | `/api/v1/scans/run` | POST | Trigger scan (`jira`, `govulncheck`, or `full`) |
+| `/api/v1/zstream/preflight` | GET | Tool check, safe mode, automation path |
+| `/api/v1/zstream/runs` | GET / POST | List / create z-stream runs |
+| `/api/v1/zstream/runs/{version}` | GET | Run with all stages |
+| `/api/v1/zstream/runs/{version}/stages/{stage}/run` | POST | Run a stage's script (`sub_key`, `force`, `extra_args`) |
+| `/api/v1/zstream/runs/{version}/stages/{stage}/log` | GET | Stage log (`?sub_key=`) |
+| `/api/v1/zstream/runs/{version}/release-yaml` | GET / PUT | Read / save release-state.yaml |
+| `/api/v1/zstream/runs/{version}/release-yaml/generate` | POST | Generate release-state.yaml from the run |
 
 ## Testing
 
 ```bash
-python -m pytest tests/ -v
+python -m pytest tests/ -v                         # backend + rebase check
+bash automation/scripts/art/test-rebase-operand.sh # rebase PR script (offline)
+(cd web && npm run build)                          # frontend type-check
 ```
 
 ## Tech Stack

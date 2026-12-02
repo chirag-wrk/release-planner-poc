@@ -37,6 +37,9 @@ class StageDef:
     sub_stages: tuple[tuple[str, str, str], ...] = field(default_factory=tuple)
     # Optional stages never block later stages and are not numbered.
     optional: bool = False
+    # Extra action rows on a non-group stage: (sub_key, title, script_key).
+    # Used for the per-component "Raise rebase PR" buttons on the rebase check.
+    actions: tuple[tuple[str, str, str], ...] = field(default_factory=tuple)
 
 
 STAGES: tuple[StageDef, ...] = (
@@ -50,6 +53,12 @@ STAGES: tuple[StageDef, ...] = (
         0,
         optional=True,
         script_key="rebase_check",
+        # rebase-operand.sh: merge the upstream patch tag into the operand
+        # fork's release-X.Y and open the PR (jetstack-cert-manager#53 style).
+        actions=(
+            ("pr_cert-manager", "Rebase PR · cert-manager", "rebase_pr"),
+            ("pr_istio-csr", "Rebase PR · istio-csr", "rebase_pr"),
+        ),
     ),
     StageDef("create_tracker", "Release Tracker", "form", 1),
     # Select the CVEs for this release and, in the same place, run the
@@ -63,8 +72,10 @@ STAGES: tuple[StageDef, ...] = (
     ),
     # release-state.yaml — the file every ART script is driven by.
     StageDef("release_yaml", "release-state.yaml", "ui", 3, script_key="validate_state"),
-    # Version bump: rebase_automation.sh makes the content edits locally
-    # (deps, Makefile, CSV), then bump-operator-version.sh opens the PR.
+    # Version bump: bump-operator-version.sh ("pr") branches from the release
+    # branch, bumps the operator version and opens the PR on its own.
+    # rebase_automation.sh (PR #445, dry_run/apply) is optional and only for
+    # an operand rebase; see OPTIONAL_SUB_STAGES.
     StageDef(
         "version_bump",
         "Version Bump",
@@ -98,6 +109,11 @@ STAGES: tuple[StageDef, ...] = (
 
 OPTIONAL_STAGE_KEYS = frozenset(s.key for s in STAGES if s.optional)
 
+# rebase_automation.sh (PR #445) dry-run/apply are only needed for an operand
+# rebase. The version PR (bump-operator-version.sh) works from the release
+# branch on its own, so these never block the PR step or anything after it.
+OPTIONAL_SUB_STAGES = frozenset({("version_bump", "dry_run"), ("version_bump", "apply")})
+
 STAGE_BY_KEY: dict[str, StageDef] = {s.key: s for s in STAGES}
 
 
@@ -109,7 +125,24 @@ def script_key_for(sdef: StageDef, sub_key: str = "") -> str:
     """Resolve the script registry key for a stage or QE sub-stage."""
     if sdef.kind == "group":
         return next((sk for sub, _t, sk in sdef.sub_stages if sub == sub_key), "")
+    if sub_key:
+        return next((sk for sub, _t, sk in sdef.actions if sub == sub_key), "")
     return sdef.script_key
+
+
+def stage_title(sdef: StageDef, sub_key: str = "") -> str:
+    """Display title for a stage row (group sub-stage or action row)."""
+    for sub, title, _sk in (*sdef.sub_stages, *sdef.actions):
+        if sub_key and sub == sub_key:
+            return title
+    return sdef.title
+
+
+# Fork repo (repo_dirs key) for each rebase-PR component.
+REBASE_PR_REPOS: dict[str, str] = {
+    "cert-manager": "jetstack-cert-manager",
+    "istio-csr": "cert-manager-istio-csr",
+}
 
 
 def stage_rows_for_new_run(run_id: str) -> list[ZStreamStage]:
@@ -141,6 +174,16 @@ def stage_rows_for_new_run(run_id: str) -> list[ZStreamStage]:
                     completed_at=_now() if done else None,
                 )
             )
+            for idx, (sub_key, _title, _script) in enumerate(sdef.actions):
+                rows.append(
+                    ZStreamStage(
+                        run_id=run_id,
+                        stage_key=sdef.key,
+                        sub_key=sub_key,
+                        order=sdef.order * 10 + 1 + idx,
+                        status=NOT_STARTED,
+                    )
+                )
     return rows
 
 
@@ -287,8 +330,38 @@ def is_unlocked(stage: ZStreamStage, all_stages: list[ZStreamStage]) -> bool:
     return all(
         other.status in TERMINAL_OK
         for other in all_stages
-        if other.order < stage.order and other.stage_key not in OPTIONAL_STAGE_KEYS
+        if other.order < stage.order
+        and other.stage_key not in OPTIONAL_STAGE_KEYS
+        and (other.stage_key, other.sub_key) not in OPTIONAL_SUB_STAGES
     )
+
+
+def operand_branch(run: ZStreamRun) -> str:
+    """Operand fork release branch: cert-manager-1.20 -> release-1.20."""
+    name = (run.branch_name or "").strip()
+    if name.startswith("cert-manager-"):
+        return "release-" + name[len("cert-manager-"):]
+    parts = (run.version or "").lstrip("v").split(".")
+    return f"release-{parts[0]}.{parts[1]}" if len(parts) >= 2 else ""
+
+
+def rebase_target(run: ZStreamRun, component: str) -> str:
+    """Z-stream rebase target for a component, from the run's tracker fields.
+
+    Only returned when it is a newer patch on the same X.Y line as the pinned
+    version recorded by the rebase check.
+    """
+    if component == "cert-manager":
+        new, cur = run.upstream_version, run.previous_upstream_version
+    elif component == "istio-csr":
+        new, cur = run.istio_csr_version, run.previous_istio_csr_version
+    else:
+        return ""
+    new = (new or "").strip().lstrip("v")
+    cur = (cur or "").strip().lstrip("v")
+    if not new or not cur or new == cur or _xy(new) != _xy(cur):
+        return ""
+    return new
 
 
 def build_script_args(
@@ -318,6 +391,29 @@ def build_script_args(
 
     # rebase_automation.sh is env-var driven and runs inside the operator repo.
     # Read-only discovery against the configured upstream/downstream repos.
+    # Raise rebase PR: rebase-operand.sh for one component, target taken from
+    # the last rebase check (never a different minor — enforced again by the
+    # script itself).
+    if key == "rebase_check" and sub.startswith("pr_"):
+        component = sub[len("pr_"):]
+        target = rebase_target(run, component)
+        args = ["--component", component]
+        if target:
+            args += ["--to", f"v{target}"]
+        repo = repo_dirs.get(REBASE_PR_REPOS.get(component, ""), "")
+        if repo:
+            args += ["--repo-dir", repo]
+        base = operand_branch(run)
+        if base:
+            args += ["--base-branch", base]
+        if run.jira_key:
+            args += ["--jira", run.jira_key]
+        if run.version:
+            args += ["--operator-version", run.version.lstrip("v")]
+        if cfg.fork_remote:
+            args += ["--push-remote", cfg.fork_remote]
+        return args + safe("--dry-run") + extra
+
     if key == "rebase_check":
         from src.core.config import _CONFIG_PATH
 
@@ -369,8 +465,10 @@ def build_script_args(
         operator = repo_dirs.get("cert-manager-operator")
         if operator:
             args += ["--repo-dir", operator]
-        # Never push a branch or open a PR while safe mode is on.
-        args += safe("--dry-run")
+        # Never push a branch or open a PR while safe mode is on. The tag
+        # check needs skopeo + a registry login, so it is skipped in safe mode
+        # too; a real run (safe_mode: false) always runs it.
+        args += safe("--dry-run", "--skip-tag-check")
 
     elif key == "qe_validation":
         release_repo = repo_dirs.get("cert-manager-operator-release")
@@ -489,6 +587,57 @@ async def execute_stage(
     return stage
 
 
+def _xy(version: str) -> str:
+    """'1.18.6' / 'v1.18.6' -> '1.18'; '' if not X.Y.Z."""
+    parts = (version or "").strip().lstrip("v").split(".")
+    if len(parts) == 3 and all(p.isdigit() for p in parts):
+        return f"{parts[0]}.{parts[1]}"
+    return ""
+
+
+def zstream_target(comp: dict) -> tuple[str, str]:
+    """(latest, current) from one rebase-check component, z-stream safe.
+
+    A z-stream never changes a component's X.Y. Only a `latest` on the same
+    line as `current` is returned; anything else (e.g. 1.21.3 for a 1.18.6
+    pin, or an unreadable current version) is dropped so it can never reach
+    NEW_CERT_MANAGER_VERSION / NEW_ISTIO_CSR_VERSION.
+    """
+    latest = (comp.get("latest") or "").strip().lstrip("v")
+    current = (comp.get("current") or "").strip().lstrip("v")
+    if not _xy(current):
+        current = ""
+    if latest and (not current or _xy(latest) != _xy(current)):
+        logger.warning(
+            "Rebase check: ignoring %s target %s (current %s) — not on the "
+            "same z-stream line",
+            comp.get("name", "?"),
+            latest,
+            current or "?",
+        )
+        latest = ""
+    return latest, current
+
+
+def _keep_on_line(latest: str, existing: str, current: str) -> str:
+    """New tracker value for a component target.
+
+    Prefer the check's z-stream target. Otherwise keep the existing value,
+    unless it is on a different X.Y line than the pinned version — that is a
+    stale y-stream value from an older check and is cleared.
+    """
+    if latest:
+        return latest
+    if existing and current and _xy(existing) != _xy(current):
+        logger.warning(
+            "Rebase check: clearing stale target %s (pinned %s is on another line)",
+            existing,
+            current,
+        )
+        return ""
+    return existing
+
+
 async def _apply_post_stage_effects(
     db: AsyncSession,
     run: ZStreamRun,
@@ -500,6 +649,14 @@ async def _apply_post_stage_effects(
     A landed rebase PR can fix existing CVEs or pull in new ones, so the CVE
     analysis is invalidated and must be re-run before the pipeline continues.
     """
+    # A rebase PR was raised for real (not a dry run): the merged rebase will
+    # change the CVE set, so flag the CVE analysis for a re-check.
+    if stage.stage_key == "rebase_check" and stage.sub_key.startswith("pr_"):
+        if artifacts.get("status") == "pushed" and artifacts.get("pr_url"):
+            run.cve_recheck_pending = True
+            logger.info("Rebase PR raised for %s: %s", run.version, artifacts["pr_url"])
+        return
+
     # The rebase check discovers the component versions for this z-stream;
     # seed the tracker with them so they are entered exactly once.
     if stage.stage_key == "rebase_check":
@@ -508,15 +665,18 @@ async def _apply_post_stage_effects(
             if not isinstance(comp, dict):
                 continue
             name = comp.get("name", "")
-            latest = (comp.get("latest") or "").lstrip("v")
-            current = (comp.get("current") or "").lstrip("v")
+            latest, current = zstream_target(comp)
             if name == "cert-manager":
-                run.upstream_version = latest or run.upstream_version
+                run.upstream_version = _keep_on_line(
+                    latest, run.upstream_version, current
+                )
                 run.previous_upstream_version = (
                     current or run.previous_upstream_version
                 )
             elif name == "istio-csr":
-                run.istio_csr_version = latest or run.istio_csr_version
+                run.istio_csr_version = _keep_on_line(
+                    latest, run.istio_csr_version, current
+                )
                 run.previous_istio_csr_version = (
                     current or run.previous_istio_csr_version
                 )

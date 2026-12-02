@@ -271,7 +271,9 @@ export default function VersionBumpPanel({
     setErr(null);
     try {
       await api.saveRebaseInputs(run.version, form);
-      const extra = step ? ["--step", step] : [];
+      // --step is a rebase_automation.sh flag; bump-operator-version.sh
+      // rejects unknown arguments, so never send it to the PR step.
+      const extra = step && stage.sub_key !== "pr" ? ["--step", step] : [];
       await api.runZStreamStage(run.version, stage.stage_key, {
         subKey: stage.sub_key,
         force: true,
@@ -292,10 +294,21 @@ export default function VersionBumpPanel({
   const logText = live.length > 0 ? live.join("\n") : logs[active.sub_key] || "";
   const artifacts = (active.artifacts || {}) as RebaseArtifacts;
   const dryOk = dry.status === "completed";
-  const applyOk = apply.status === "completed";
   // rebase_automation.sh ships in the operator repo (PR #445). Until it is
   // merged and the checkout is configured, the bump edits can't run.
   const automationMissing = !dry.script_available;
+  // bump-operator-version.sh starts from origin/<operator_branch> on its own
+  // branch and makes the operator-version edits itself, so it does NOT depend
+  // on dry-run/apply. Those (#445) are only needed when an operand version
+  // (cert-manager / istio-csr) actually changes.
+  const operandChange =
+    (!!bare(form.upstream_version) &&
+      bare(form.upstream_version) !== bare(form.previous_upstream_version)) ||
+    (!!bare(form.istio_csr_version) &&
+      bare(form.istio_csr_version) !== bare(form.previous_istio_csr_version));
+  // apply leaves edits/commits on the checked-out branch, which the PR
+  // script refuses (dirty tree) or ignores (starts from origin). Warn.
+  const applyRan = apply.status === "completed" && !safeMode;
 
   return (
     <div className="space-y-4">
@@ -305,15 +318,33 @@ export default function VersionBumpPanel({
           {statusBadge(pr.status !== "not_started" ? pr.status : dry.status)}
         </div>
         <p className="text-xs text-terminal-muted mt-1">
-          <span className="font-mono">rebase_automation.sh</span> makes the local
-          edits (go deps, Makefile versions &amp; channels, CSV name/version/
-          replaces/skipRange), then{" "}
-          <span className="font-mono">bump-operator-version.sh</span> runs the tag
-          collision check and opens the version PR.
+          <span className="font-mono">bump-operator-version.sh</span> creates{" "}
+          <span className="font-mono">zstream/cm-{bare(run.version)}-operator-version</span>{" "}
+          from the release branch, bumps the operator version (Makefile, manager,
+          CSVs incl. replaces/skipRange, package), runs the tag collision check and
+          opens the version PR. It does not need the dry-run/apply steps.{" "}
+          <span className="font-mono">rebase_automation.sh</span> (PR #445) is only
+          for an operand rebase (cert-manager / istio-csr version change) and is
+          reviewed as its own PR.
         </p>
       </div>
 
-      {automationMissing && (
+      {!operandChange && (
+        <div className="px-3 py-2 rounded border border-terminal-border text-terminal-muted text-xs">
+          No operand version change for this z-stream — skip dry-run/apply and use{" "}
+          <strong>Open version PR</strong> directly.
+        </div>
+      )}
+
+      {applyRan && (
+        <div className="px-3 py-2 rounded border border-terminal-yellow/50 bg-terminal-yellow/10 text-terminal-yellow text-xs">
+          Apply left changes on the operator checkout. Commit them as their own PR
+          (or <span className="font-mono">git stash</span>) before opening the version
+          PR — the PR script refuses a dirty checkout.
+        </div>
+      )}
+
+      {automationMissing && operandChange && (
         <div className="px-3 py-2 rounded border border-terminal-orange/50 bg-terminal-orange/10 text-terminal-orange text-xs space-y-1">
           <div>
             <strong>rebase_automation.sh not found</strong> — “Check rebase”
@@ -523,13 +554,11 @@ export default function VersionBumpPanel({
           </button>
           <button
             className={safeMode ? btnGhost : btnWarn}
-            disabled={busy || pr.status === "running" || !applyOk}
+            disabled={busy || pr.status === "running" || !bare(run.version)}
             title={
-              !applyOk
-                ? "Apply the bump first"
-                : safeMode
-                  ? "Safe mode is on — runs with --dry-run, no PR is opened"
-                  : "Runs the tag collision check and opens the version PR"
+              safeMode
+                ? "Safe mode is on — runs with --dry-run --skip-tag-check, no PR is opened"
+                : "Runs the tag collision check and opens the version PR"
             }
             onClick={() => runStage(pr)}
           >
@@ -537,7 +566,7 @@ export default function VersionBumpPanel({
           </button>
           {safeMode && (
             <span className="text-[10px] text-terminal-green">
-              safe mode: --dry-run --skip-commit forced
+              safe mode: rebase --dry-run --skip-commit · PR --dry-run --skip-tag-check
             </span>
           )}
         </div>

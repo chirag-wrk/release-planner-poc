@@ -7,7 +7,8 @@ venv/
 .pytest_cache/
 .mypy_cache/
 
-# Local config with secrets (use config.json template + env vars)
+# Local config with secrets — copy config.json.template to config.json
+config.json
 config.local.json
 
 # Database

@@ -285,8 +285,17 @@ export interface RebaseComponent {
   name: string;
   upstream_repo: string;
   downstream_repo: string;
+  /** X.Y line the z-stream is constrained to, e.g. "1.18" */
+  line?: string;
   current: string;
+  /** Newest upstream release on `line` (the only valid z-stream target) */
   latest: string;
+  /** Newest upstream release overall, any minor (information only) */
+  latest_any?: string;
+  /** Set when a newer minor exists — a y-stream, never used as a target */
+  newer_minor?: string;
+  /** "rebase available" | "up to date" | "unknown" */
+  state?: string;
   rebase_available: boolean;
 }
 
@@ -329,6 +338,8 @@ export interface ZStreamPreflight {
   automation_root: string;
   automation_root_exists: boolean;
   safe_mode: boolean;
+  /** Components that get a "Raise rebase PR" button on the rebase check. */
+  rebase_pr_components?: string[];
   tools: ZStreamToolCheck[];
   missing_required: string[];
 }

@@ -101,11 +101,15 @@ function BranchSelector({
   selected: string;
   onChange: (name: string) => void;
 }) {
+  // Active branches first; inactive ones (active: false in releases.yaml) are
+  // listed greyed out so it is clear why they have no data.
   const activeBranches = branches.filter((b) => b.active);
+  const inactiveBranches = branches.filter((b) => !b.active);
   return (
     <select
       value={selected}
       onChange={(e) => onChange(e.target.value)}
+      title="Branches come from releases.yaml. Set active: true there and click Sync Branches to enable more."
       className="px-3 py-1.5 bg-terminal-surface border border-terminal-border rounded text-sm text-terminal-text hover:border-terminal-accent focus:border-terminal-accent focus:outline-none transition"
     >
       {activeBranches.map((b) => (
@@ -113,6 +117,15 @@ function BranchSelector({
           {b.name} ({b.cve_count} CVEs)
         </option>
       ))}
+      {inactiveBranches.length > 0 && (
+        <optgroup label="Inactive (releases.yaml active: false)">
+          {inactiveBranches.map((b) => (
+            <option key={b.name} value={b.name} disabled>
+              {b.name} (inactive)
+            </option>
+          ))}
+        </optgroup>
+      )}
     </select>
   );
 }
@@ -156,7 +169,12 @@ function CVEMatrix({
   onCVEClick: (cveId: string) => void;
 }) {
   if (!data || data.rows.length === 0)
-    return <p className="text-terminal-muted italic">No CVE data loaded.</p>;
+    return (
+      <p className="text-terminal-muted italic">
+        No CVE data for this branch yet — click <strong>Analyze Branch</strong> in the
+        sidebar to discover its CVEs from Jira.
+      </p>
+    );
 
   return (
     <div className="overflow-x-auto">
@@ -909,6 +927,7 @@ function JiraPanel({ onRefresh }: { onRefresh: () => void }) {
         className="w-full px-3 py-1.5 bg-purple-900/30 border border-purple-500 text-purple-300 text-xs rounded hover:bg-purple-900/40 transition disabled:opacity-40"
         disabled={loading || !status.enabled}
         onClick={handleDiscover}
+        title="Light refresh across all active branches: search Jira (rebase stories, GovCloud epics) for CVE IDs and PR links and attach them to CVEs already in the database. Does not add new CVEs — run Analyze Branch first."
       >
         {loading ? "Discovering..." : "Discover from Jira"}
       </button>
@@ -1180,6 +1199,7 @@ function ScanControls({
           className="w-full px-3 py-2 bg-terminal-green/20 border border-terminal-green text-terminal-green text-xs rounded hover:bg-terminal-green/30 transition disabled:opacity-40"
           disabled={analyzing || !selectedBranch}
           onClick={doAnalyze}
+          title="Full scan of the selected branch: find open Jira Vulnerability tickets for it, enrich each CVE with analyze-cve (needs CURSOR_API_KEY), then classify the fix type and estimate effort. Results fill the matrix."
         >
           {analyzing ? "Analyzing…" : "Analyze Branch"}
         </button>
@@ -1198,6 +1218,7 @@ function ScanControls({
             className="flex-1 px-3 py-1.5 bg-terminal-surface border border-terminal-border text-terminal-text text-xs rounded hover:bg-terminal-border/40 transition disabled:opacity-40"
             disabled={analyzing || !!actionLoading}
             onClick={() => doAction("sync", () => api.syncBranches())}
+            title="Copy the branch list (active flag, OCP version, support dates) from releases.yaml into the database. Does not scan anything."
           >
             {actionLoading === "sync" ? "Syncing..." : "Sync Branches"}
           </button>
@@ -1205,6 +1226,7 @@ function ScanControls({
             className="flex-1 px-3 py-1.5 bg-purple-900/30 border border-purple-500 text-purple-300 text-xs rounded hover:bg-purple-900/40 transition disabled:opacity-40"
             disabled={analyzing || !!actionLoading}
             onClick={() => doAction("plan", () => api.generatePlan())}
+            title="Build a release schedule from the CVEs already in the database, using the effort and urgency rules in releases.yaml. Shown on the Release Plan and Report tabs."
           >
             {actionLoading === "plan" ? "Generating..." : "Generate Plan"}
           </button>

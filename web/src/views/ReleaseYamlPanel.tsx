@@ -8,7 +8,7 @@ import { btnGhost, btnGreen, btnPrimary, fmtTime, statusBadge } from "./zstreamU
  *
  * This is the file every ART script is driven by (`--state ...`). It can be
  * generated from the run metadata, edited here, and written into the
- * z-stream-automation workspace at releases/<release>/release-state.yaml.
+ * automation/ workspace at automation/releases/<release>/release-state.yaml.
  * "Validate" runs scripts/validate-release-state.sh against it.
  */
 export default function ReleaseYamlPanel({

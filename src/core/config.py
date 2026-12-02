@@ -64,7 +64,9 @@ class ZStreamJiraTracker(BaseModel):
 
 class ZStreamConfig(BaseModel):
     """Z-stream automation: external script registry and runtime settings."""
-    scripts_repo_path: str = ""
+    # Automation workspace (releases/, schema/, scripts/art). Relative paths are
+    # resolved from this project's root; it ships in-repo under automation/.
+    scripts_repo_path: str = "automation"
     python_bin: str = "python3"
     timeout_s: int = 3600
     # Safe mode appends each script's dry-run/no-push flag so nothing is
@@ -74,6 +76,15 @@ class ZStreamConfig(BaseModel):
     repo_dirs: dict[str, str] = Field(default_factory=dict)
     # Upstream/downstream repo pairs inspected by the rebase check.
     rebase_repos: dict[str, dict[str, str]] = Field(default_factory=dict)
+    # Components that get a "Raise rebase PR" button (operand fork rebase via
+    # scripts/art/rebase-operand.sh). istio-csr is normally handled with
+    # dependency-bump PRs, so only cert-manager by default.
+    rebase_pr_components: list[str] = Field(default_factory=lambda: ["cert-manager"])
+    # Git remote in each local fork clone that the rebase branch is pushed to.
+    fork_remote: str = "fork"
+    # Go major.minor per release branch, written to release-state.yaml
+    # (go_version / go_builder). Unlisted branches get TODO.
+    go_versions: dict[str, str] = Field(default_factory=dict)
     scripts: dict[str, str] = Field(default_factory=dict)
     credentials: ZStreamCredentials = Field(default_factory=ZStreamCredentials)
     jira_tracker: ZStreamJiraTracker = Field(default_factory=ZStreamJiraTracker)
