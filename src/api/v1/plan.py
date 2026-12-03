@@ -17,8 +17,13 @@ from src.services.effort_estimator import aggregate_branch_effort
 router = APIRouter(tags=["plan"])
 
 
+def _branch_list(branches: str | None) -> list[str]:
+    return [b.strip() for b in (branches or "").split(",") if b.strip()]
+
+
 @router.get("/plan", response_model=ReleasePlanOut | None)
-async def get_plan(db: DBSession):
+async def get_plan(db: DBSession, branches: str | None = None):
+    """Latest release plan; `?branches=a,b` limits items to those branches."""
     result = await db.execute(
         select(ReleasePlan).order_by(ReleasePlan.created_at.desc()).limit(1)
     )
@@ -26,9 +31,11 @@ async def get_plan(db: DBSession):
     if plan is None:
         return None
 
-    items_result = await db.execute(
-        select(PlanItem).where(PlanItem.plan_id == plan.id).order_by(PlanItem.target_date)
-    )
+    query = select(PlanItem).where(PlanItem.plan_id == plan.id)
+    branch_list = _branch_list(branches)
+    if branch_list:
+        query = query.where(PlanItem.branch_name.in_(branch_list))
+    items_result = await db.execute(query.order_by(PlanItem.target_date))
     items = list(items_result.scalars().all())
 
     return ReleasePlanOut(
@@ -143,7 +150,8 @@ async def get_effort(db: DBSession, branches: str | None = None):
 
 
 @router.get("/report", response_class=PlainTextResponse)
-async def get_report(db: DBSession):
+async def get_report(db: DBSession, branches: str | None = None):
+    """Markdown report; `?branches=a,b` limits it to those branches."""
     from src.services.report_generator import generate_report
-    report = await generate_report(db)
+    report = await generate_report(db, branch_names=_branch_list(branches) or None)
     return PlainTextResponse(content=report, media_type="text/markdown")

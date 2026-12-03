@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { type Components } from "react-markdown";
+import remarkGfm from "remark-gfm";
 import { api } from "./services/api";
 import ZStreamAutomation from "./views/ZStreamAutomation";
 import type {
@@ -658,11 +659,19 @@ function EffortSummary({ data }: { data: EffortSummaryOut | null }) {
 }
 
 // ─── Release Plan Timeline ───────────────────────────────────
-function ReleasePlan({ data }: { data: ReleasePlanOut | null }) {
-  if (!data || !data.items || data.items.length === 0)
+function ReleasePlan({ data, branch }: { data: ReleasePlanOut | null; branch: string }) {
+  if (!data)
     return (
       <p className="text-terminal-muted italic">
-        No release plan generated yet.
+        No release plan generated yet — click <strong>Generate Plan</strong> in the sidebar.
+      </p>
+    );
+  if (!data.items || data.items.length === 0)
+    return (
+      <p className="text-terminal-muted italic">
+        The latest plan has no items for {branch || "this branch"} (no actionable CVEs
+        when it was generated). Run <strong>Analyze Branch</strong>, then{" "}
+        <strong>Generate Plan</strong>.
       </p>
     );
 
@@ -670,6 +679,11 @@ function ReleasePlan({ data }: { data: ReleasePlanOut | null }) {
     <div className="space-y-4">
       <div className="text-sm text-terminal-muted">
         {data.name} · <span className="capitalize">{data.status}</span>
+        {branch && (
+          <>
+            {" "}· showing <span className="font-mono text-terminal-text">{branch}</span>
+          </>
+        )}
       </div>
       <div className="space-y-3">
         {data.items.map((item) => {
@@ -723,25 +737,65 @@ function ReleasePlan({ data }: { data: ReleasePlanOut | null }) {
 }
 
 // ─── Report View ─────────────────────────────────────────────
-function ReportView() {
+// Explicit element styles for the report: the Tailwind typography plugin
+// (prose classes) is not installed, so markdown would otherwise render as
+// unstyled text.
+const MD_COMPONENTS: Components = {
+  h1: ({ children }) => (
+    <h1 className="text-xl font-bold text-terminal-text mb-1">{children}</h1>
+  ),
+  h2: ({ children }) => (
+    <h2 className="text-base font-bold text-terminal-accent mt-6 mb-2 pb-1 border-b border-terminal-border">
+      {children}
+    </h2>
+  ),
+  h3: ({ children }) => (
+    <h3 className="text-sm font-semibold text-terminal-text mt-4 mb-1">{children}</h3>
+  ),
+  p: ({ children }) => <p className="text-sm text-terminal-text my-2 leading-relaxed">{children}</p>,
+  ul: ({ children }) => <ul className="list-disc pl-5 my-2 space-y-1 text-sm">{children}</ul>,
+  li: ({ children }) => <li className="text-terminal-text">{children}</li>,
+  strong: ({ children }) => <strong className="font-semibold text-terminal-text">{children}</strong>,
+  em: ({ children }) => <em className="text-terminal-muted">{children}</em>,
+  code: ({ children }) => (
+    <code className="px-1 py-0.5 rounded bg-terminal-bg text-terminal-cyan text-xs font-mono">{children}</code>
+  ),
+  table: ({ children }) => (
+    <div className="overflow-x-auto my-3 border border-terminal-border rounded">
+      <table className="w-full text-xs">{children}</table>
+    </div>
+  ),
+  thead: ({ children }) => <thead className="bg-terminal-surface">{children}</thead>,
+  th: ({ children }) => (
+    <th className="px-3 py-2 text-left font-semibold text-terminal-muted uppercase tracking-wider whitespace-nowrap">
+      {children}
+    </th>
+  ),
+  tr: ({ children }) => <tr className="border-t border-terminal-border/50">{children}</tr>,
+  td: ({ children }) => (
+    <td className="px-3 py-1.5 text-terminal-text font-mono whitespace-nowrap">{children}</td>
+  ),
+};
+
+function ReportView({ branch }: { branch: string }) {
   const [markdown, setMarkdown] = useState<string>("");
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     setLoading(true);
     api
-      .getReport()
+      .getReport(branch ? [branch] : undefined)
       .then(setMarkdown)
       .catch(() => setMarkdown("*Failed to load report. Generate a plan first.*"))
       .finally(() => setLoading(false));
-  }, []);
+  }, [branch]);
 
   const handleDownload = () => {
     const blob = new Blob([markdown], { type: "text/markdown" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = "release-plan-report.md";
+    a.download = `release-plan-report${branch ? `-${branch}` : ""}.md`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -764,8 +818,10 @@ function ReportView() {
           Download .md
         </button>
       </div>
-      <div className="prose prose-invert prose-sm max-w-none bg-terminal-surface/30 p-6 rounded-lg border border-terminal-border overflow-auto">
-        <ReactMarkdown>{markdown}</ReactMarkdown>
+      <div className="max-w-none bg-terminal-surface/30 p-6 rounded-lg border border-terminal-border overflow-auto">
+        <ReactMarkdown remarkPlugins={[remarkGfm]} components={MD_COMPONENTS}>
+          {markdown}
+        </ReactMarkdown>
       </div>
     </div>
   );
@@ -1297,7 +1353,7 @@ export default function App() {
       const filter = selectedBranch ? [selectedBranch] : undefined;
       const [m, p, e] = await Promise.all([
         api.getMatrix(filter),
-        api.getPlan(),
+        api.getPlan(filter),
         api.getEffort(filter),
       ]);
       setMatrix(m);
@@ -1488,8 +1544,8 @@ export default function App() {
               <CVEMatrix data={matrix} jiraBaseUrl={jiraBaseUrl} onCVEClick={setSelectedCVE} />
             )}
             {tab === "effort" && <EffortSummary data={effort} />}
-            {tab === "plan" && <ReleasePlan data={plan} />}
-            {tab === "report" && <ReportView />}
+            {tab === "plan" && <ReleasePlan data={plan} branch={selectedBranch} />}
+            {tab === "report" && <ReportView branch={selectedBranch} />}
             {tab === "zstream" && (
               <ZStreamAutomation
                 branches={branches}

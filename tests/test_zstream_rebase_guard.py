@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -174,3 +175,75 @@ class TestRenderState:
         assert data["cves_to_fix"] == [{"id": "CVE-2026-1", "type": "direct_bump"}]
         assert data["versions"]["cert-manager-istio-csr"] == {"current": "0.14.2", "new": "0.14.2"}
         assert data["versions"]["cert-manager-operator"] == {"current": "v1.18.2", "new": "v1.18.3"}
+
+
+class TestReportAndPlanFiltering:
+    """CM-1543 follow-up: Release Plan / Report follow the branch dropdown."""
+
+    def test_generate_report_is_pure_function(self):
+        rg = pytest.importorskip("src.services.report_generator")
+        assert callable(rg.generate_report)
+        import inspect
+        params = inspect.signature(rg.generate_report).parameters
+        assert "branch_names" in params
+
+    def test_cell_escapes_markdown_table_hazards(self):
+        rg = pytest.importorskip("src.services.report_generator")
+        assert rg._cell("a | b") == "a \\| b"
+        assert rg._cell("line1\nline2") == "line1 line2"
+        assert rg._cell("") == "-"
+        assert rg._cell(None) == "-"
+
+    def test_plan_endpoint_accepts_branches_param(self):
+        plan_mod = pytest.importorskip("src.api.v1.plan")
+        assert plan_mod._branch_list("a, b ,c") == ["a", "b", "c"]
+        assert plan_mod._branch_list(None) == []
+        assert plan_mod._branch_list("") == []
+
+
+class TestResetAndDelete:
+    def _run(self, **kw):
+        base = dict(
+            id="r1", version="1.18.2", upstream_version="1.20.5",
+            previous_upstream_version="1.20.4", istio_csr_version="0.17.0",
+            previous_istio_csr_version="0.17.0", selected_cve_ids_json='["CVE-1"]',
+            cve_jql="x", chaibot_prompt="y", release_yaml_text="z",
+            cve_recheck_pending=True, status="in_progress",
+        )
+        base.update(kw)
+        return SimpleNamespace(**base)
+
+    @pytest.mark.asyncio
+    async def test_reset_keep_versions(self, monkeypatch):
+        db = AsyncMock()
+        run = self._run()
+        monkeypatch.setattr(pipeline, "stage_rows_for_new_run", lambda rid: [])
+        await pipeline.reset_run(db, run, keep_versions=True)
+        assert run.status == "in_progress"
+        assert run.cve_recheck_pending is False
+        assert run.upstream_version == "1.20.5"  # kept
+        assert run.selected_cve_ids_json == '["CVE-1"]'  # kept
+        db.commit.assert_awaited()
+
+    @pytest.mark.asyncio
+    async def test_reset_clear_everything(self, monkeypatch):
+        db = AsyncMock()
+        run = self._run()
+        monkeypatch.setattr(pipeline, "stage_rows_for_new_run", lambda rid: [])
+        await pipeline.reset_run(db, run, keep_versions=False)
+        assert run.upstream_version == ""
+        assert run.previous_upstream_version == ""
+        assert run.istio_csr_version == ""
+        assert run.selected_cve_ids_json == "[]"
+        assert run.cve_jql == ""
+        assert run.chaibot_prompt == ""
+        assert run.release_yaml_text == ""
+
+    @pytest.mark.asyncio
+    async def test_delete_run(self):
+        db = AsyncMock()
+        run = self._run()
+        await pipeline.delete_run(db, run)
+        db.delete.assert_awaited_with(run)
+        db.commit.assert_awaited()
+

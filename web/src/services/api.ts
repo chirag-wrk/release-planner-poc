@@ -35,15 +35,19 @@ export const api = {
     return fetchJSON<MatrixOut>(`${BASE}/matrix${params}`);
   },
 
-  getPlan: () => fetchJSON<ReleasePlanOut>(`${BASE}/plan`),
+  getPlan: (branches?: string[]) => {
+    const params = branches?.length ? `?branches=${branches.join(",")}` : "";
+    return fetchJSON<ReleasePlanOut>(`${BASE}/plan${params}`);
+  },
 
   getEffort: (branches?: string[]) => {
     const params = branches?.length ? `?branches=${branches.join(",")}` : "";
     return fetchJSON<EffortSummaryOut>(`${BASE}/effort${params}`);
   },
 
-  getReport: async () => {
-    const res = await fetch(`${BASE}/report`);
+  getReport: async (branches?: string[]) => {
+    const params = branches?.length ? `?branches=${branches.join(",")}` : "";
+    const res = await fetch(`${BASE}/report${params}`);
     if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
     return res.text();
   },
@@ -196,6 +200,28 @@ export const api = {
     );
     if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
     return res.json() as Promise<ZStreamRun>;
+  },
+
+  resetZStreamRun: async (version: string, keepVersions = true) => {
+    const res = await fetch(
+      `${BASE}/zstream/runs/${encodeURIComponent(version)}/reset?keep_versions=${keepVersions}`,
+      { method: "POST" },
+    );
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new Error(body.detail || `${res.status} ${res.statusText}`);
+    }
+    return res.json() as Promise<ZStreamRun>;
+  },
+
+  deleteZStreamRun: async (version: string) => {
+    const res = await fetch(`${BASE}/zstream/runs/${encodeURIComponent(version)}`, {
+      method: "DELETE",
+    });
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new Error(body.detail || `${res.status} ${res.statusText}`);
+    }
   },
 
   ackCveRecheck: async (version: string) => {

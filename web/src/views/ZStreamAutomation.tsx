@@ -12,7 +12,7 @@ import RebaseCheckPanel from "./RebaseCheckPanel";
 import ReleaseYamlPanel from "./ReleaseYamlPanel";
 import VersionBumpPanel from "./VersionBumpPanel";
 import StageCard from "./StageCard";
-import { btnGhost, btnPrimary, jiraUrl, statusBadge } from "./zstreamUi";
+import { btnGhost, btnPrimary, btnWarn, jiraUrl, statusBadge } from "./zstreamUi";
 
 type LiveLogs = Record<string, string[]>;
 
@@ -56,15 +56,144 @@ function RunHeader({ run, jiraBaseUrl }: { run: ZStreamRun; jiraBaseUrl: string 
   );
 }
 
+/** Restart / delete this run's automation. Dashboard data only — never
+ * touches PRs, pushed branches, Jira tickets or files already written. */
+function RunLifecycle({
+  run,
+  onChanged,
+  onDeleted,
+}: {
+  run: ZStreamRun;
+  onChanged: () => void;
+  onDeleted: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [confirming, setConfirming] = useState<"reset" | "reset-all" | "delete" | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+
+  const run_ = async (action: () => Promise<void>) => {
+    setBusy(true);
+    setErr(null);
+    try {
+      await action();
+    } catch (e: any) {
+      setErr(e.message || "Failed");
+    } finally {
+      setBusy(false);
+      setConfirming(null);
+    }
+  };
+
+  return (
+    <div className="border border-terminal-border rounded-lg p-3 space-y-2">
+      <div className="flex items-center justify-between flex-wrap gap-2">
+        <div>
+          <h3 className="text-xs font-bold text-terminal-muted uppercase tracking-wider">
+            Restart or delete this automation
+          </h3>
+          <p className="text-[10px] text-terminal-muted mt-0.5">
+            Only resets data in this dashboard — any PR, pushed branch, Jira ticket or
+            file already written is untouched.
+          </p>
+        </div>
+        <div className="flex gap-2 flex-wrap">
+          <button
+            className={btnGhost}
+            disabled={busy}
+            onClick={() => setConfirming(confirming === "reset" ? null : "reset")}
+          >
+            Restart (keep versions)
+          </button>
+          <button
+            className={btnGhost}
+            disabled={busy}
+            onClick={() => setConfirming(confirming === "reset-all" ? null : "reset-all")}
+          >
+            Restart (clear everything)
+          </button>
+          <button
+            className={btnWarn}
+            disabled={busy}
+            onClick={() => setConfirming(confirming === "delete" ? null : "delete")}
+          >
+            Delete automation
+          </button>
+        </div>
+      </div>
+
+      {confirming === "reset" && (
+        <div className="bg-terminal-yellow/10 border border-terminal-yellow/40 rounded px-3 py-2 text-xs space-y-2">
+          <p>
+            Sets every step back to <strong>not started</strong> and clears logs. Keeps the
+            tracker (version, branch, Jira key) and the rebase-check versions / selected CVEs.
+          </p>
+          <div className="flex gap-2">
+            <button
+              className={btnWarn}
+              disabled={busy}
+              onClick={() => run_(async () => { await api.resetZStreamRun(run.version, true); onChanged(); })}
+            >
+              {busy ? "Restarting…" : "Confirm restart"}
+            </button>
+            <button className={btnGhost} onClick={() => setConfirming(null)}>Cancel</button>
+          </div>
+        </div>
+      )}
+      {confirming === "reset-all" && (
+        <div className="bg-terminal-yellow/10 border border-terminal-yellow/40 rounded px-3 py-2 text-xs space-y-2">
+          <p>
+            Same as above, plus clears the rebase-check versions, selected CVEs, chai-bot
+            prompt and the saved release-state.yaml text (the on-disk file is untouched
+            until you regenerate it).
+          </p>
+          <div className="flex gap-2">
+            <button
+              className={btnWarn}
+              disabled={busy}
+              onClick={() => run_(async () => { await api.resetZStreamRun(run.version, false); onChanged(); })}
+            >
+              {busy ? "Restarting…" : "Confirm restart"}
+            </button>
+            <button className={btnGhost} onClick={() => setConfirming(null)}>Cancel</button>
+          </div>
+        </div>
+      )}
+      {confirming === "delete" && (
+        <div className="bg-terminal-red/10 border border-terminal-red/40 rounded px-3 py-2 text-xs space-y-2">
+          <p>
+            Deletes this automation for v{run.version} entirely. You can start it again
+            from scratch with the same version.
+          </p>
+          <div className="flex gap-2">
+            <button
+              className={btnWarn}
+              disabled={busy}
+              onClick={() => run_(async () => { await api.deleteZStreamRun(run.version); onDeleted(); })}
+            >
+              {busy ? "Deleting…" : "Confirm delete"}
+            </button>
+            <button className={btnGhost} onClick={() => setConfirming(null)}>Cancel</button>
+          </div>
+        </div>
+      )}
+      {err && <div className="text-terminal-red text-xs">{err}</div>}
+    </div>
+  );
+}
+
 /** Compact progress list on the Overview step. */
 function RunOverview({
   run,
   jiraBaseUrl,
   onJump,
+  onChanged,
+  onDeleted,
 }: {
   run: ZStreamRun;
   jiraBaseUrl: string;
   onJump: (stepKey: string) => void;
+  onChanged: () => void;
+  onDeleted: () => void;
 }) {
   return (
     <div className="space-y-4">
@@ -92,6 +221,7 @@ function RunOverview({
           </button>
         ))}
       </div>
+      <RunLifecycle run={run} onChanged={onChanged} onDeleted={onDeleted} />
     </div>
   );
 }
@@ -273,7 +403,18 @@ export default function ZStreamAutomation({
 
   const renderStep = () => {
     if (step === "overview") {
-      return <RunOverview run={run} jiraBaseUrl={jiraBaseUrl} onJump={setStep} />;
+      return (
+        <RunOverview
+          run={run}
+          jiraBaseUrl={jiraBaseUrl}
+          onJump={setStep}
+          onChanged={refresh}
+          onDeleted={() => {
+            setStep("overview");
+            api.getZStreamRuns().then(onVersionsChange).catch(() => {});
+          }}
+        />
+      );
     }
 
     if (step === "rebase_check") {

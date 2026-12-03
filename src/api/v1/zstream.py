@@ -455,6 +455,33 @@ async def cve_search(req: JqlSearchRequest):
     return JqlSearchOut(jql=req.jql, count=len(hits), results=hits)
 
 
+@router.post("/runs/{version}/reset", response_model=ZStreamRunOut)
+async def reset_run(db: DBSession, version: str, keep_versions: bool = True):
+    """Restart the automation for a version: all stages back to not started.
+
+    Keeps the tracker fields. `keep_versions=false` also clears rebase-check
+    versions, CVE selection and the stored release-state.yaml text. Does not
+    touch PRs, branches, Jira or files already written.
+    """
+    run = await _require_run(db, version)
+    stages = await pipeline.get_stages(db, run.id)
+    if any(s.status == pipeline.RUNNING for s in stages):
+        raise HTTPException(status_code=409, detail="A stage is still running; wait for it to finish")
+    await pipeline.reset_run(db, run, keep_versions=keep_versions)
+    stages = await pipeline.get_stages(db, run.id)
+    return _run_out(run, stages)
+
+
+@router.delete("/runs/{version}", status_code=204)
+async def delete_run(db: DBSession, version: str):
+    """Delete the automation for a version so it can be started from scratch."""
+    run = await _require_run(db, version)
+    stages = await pipeline.get_stages(db, run.id)
+    if any(s.status == pipeline.RUNNING for s in stages):
+        raise HTTPException(status_code=409, detail="A stage is still running; wait for it to finish")
+    await pipeline.delete_run(db, run)
+
+
 @router.post("/runs/{version}/ack-cve-recheck", response_model=ZStreamRunOut)
 async def ack_cve_recheck(db: DBSession, version: str):
     """Dismiss the post-rebase CVE re-check reminder."""

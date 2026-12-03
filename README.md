@@ -88,10 +88,30 @@ make dev          # backend :8000, UI http://localhost:5173  (API docs: :8000/do
 
 ## 3. Release Planner tabs
 
-1. Pick a branch in the header (inactive ones are greyed; enable in `releases.yaml` + **Sync Branches**).
+1. Pick a branch in the header (inactive ones are greyed; enable in `releases.yaml` + **Sync Branches**). **CVE Matrix**, **Release Plan** and **Report** all follow this selection.
 2. **Analyze Branch** — Jira Vulnerability tickets for that branch → `analyze-cve` enrichment (if `CURSOR_API_KEY` is set) → fix type + effort. Fills the **CVE Matrix**; click a row for details.
-3. **Generate Plan** — schedule from those CVEs (urgency rules in `releases.yaml`) → **Release Plan** / **Report** tabs.
+3. **Generate Plan** — schedule from those CVEs (urgency rules in `releases.yaml`) → **Release Plan** / **Report** tabs, filtered to the selected branch.
 4. **Discover from Jira** — attaches Jira PR links / rebase stories to CVEs already found.
+
+### How effort is calculated
+
+Each (CVE, branch) pair gets hours by fix type (`effort_defaults` in `releases.yaml`):
+version bump **3h**, trivial backport **8h**, non-trivial backport **20h**, needs review **28h**
+(×1.2 if CVSS ≥ 9). **Branch effort (days) = sum of hours × `testing_overhead_multiplier` ÷ 8.**
+The same pair is counted once per branch it affects.
+
+CVEs with no `analyze-cve` data (no dependency type, no fixed/current version — true for
+Jira-only discovery) are classified **NEEDS_REVIEW**, the largest size, so the total can look
+very high until **Analyze Branch** is run with `CURSOR_API_KEY` set. The Report tab shows a
+warning with how many pairs are still unanalyzed.
+
+### Restarting or deleting a z-stream
+
+On the Z-Stream tab's **Overview** step: **Restart (keep versions)** resets every step to
+not started but keeps the rebase-check versions and selected CVEs; **Restart (clear
+everything)** also clears those and the saved release-state.yaml text; **Delete automation**
+removes the run so you can start that version from scratch. None of these touch PRs, pushed
+branches, Jira tickets, or files already written to disk.
 
 ## 4. Running a z-stream (Z-Stream Automation tab)
 
@@ -234,6 +254,10 @@ Set `CURSOR_API_KEY` in your shell for Full Analysis. Leave `scanner.cursor_api_
 | `/api/v1/zstream/runs/{version}/stages/{stage}/log` | GET | Stage log (`?sub_key=`) |
 | `/api/v1/zstream/runs/{version}/release-yaml` | GET / PUT | Read / save release-state.yaml |
 | `/api/v1/zstream/runs/{version}/release-yaml/generate` | POST | Generate release-state.yaml from the run |
+| `/api/v1/zstream/runs/{version}/reset` | POST | Restart (`?keep_versions=false` also clears versions/CVEs/YAML) |
+| `/api/v1/zstream/runs/{version}` | DELETE | Delete the run so the version can be started again |
+| `/api/v1/plan?branches=a,b` | GET | Filter the release plan to specific branches |
+| `/api/v1/report?branches=a,b` | GET | Filter the markdown report to specific branches |
 
 ## Testing
 
