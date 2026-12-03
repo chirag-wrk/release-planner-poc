@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../services/api";
-import type { RebaseArtifacts, ZStreamRun, ZStreamStage } from "../types";
+import type { RebaseArtifacts, SyncDepsArtifacts, ZStreamRun, ZStreamStage } from "../types";
 import {
   btnGhost,
   btnGreen,
@@ -177,6 +177,149 @@ function RebaseResult({ artifacts }: { artifacts: RebaseArtifacts }) {
   );
 }
 
+/** Result of one sync-operand-deps.sh run (go.mod/go.sum/vendor refresh). */
+function SyncDepsResult({ artifacts }: { artifacts: SyncDepsArtifacts }) {
+  if (!artifacts.status) return null;
+  return (
+    <div className="space-y-1 border border-terminal-border rounded-lg p-3 bg-terminal-bg/40 text-xs">
+      <div className="flex items-center gap-2">
+        <span className="text-terminal-muted">status:</span>
+        <span className="font-mono text-terminal-text">{artifacts.status}</span>
+      </div>
+      {artifacts.module && artifacts.to && (
+        <div>
+          <span className="text-terminal-muted">target: </span>
+          <span className="font-mono text-terminal-text">
+            {artifacts.module}@{artifacts.to}
+          </span>
+        </div>
+      )}
+      {artifacts.branch && (
+        <div>
+          <span className="text-terminal-muted">branch: </span>
+          <span className="font-mono text-terminal-text">{artifacts.branch}</span>
+        </div>
+      )}
+      {artifacts.pr_url && (
+        <div>
+          <a
+            href={artifacts.pr_url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-terminal-accent underline hover:no-underline"
+          >
+            {artifacts.pr_url}
+          </a>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Sync deps · <component> — driven by `sync-operand-deps.sh`. Refreshes
+ * go.mod/go.sum/vendor on the operator repo for one operand, opening its own
+ * PR against the release branch. Only relevant when Step 0 rebased that
+ * operand's fork for this z-stream.
+ */
+function SyncDepsRow({
+  stage,
+  component,
+  target,
+  safeMode,
+  liveLogs,
+  version,
+  onChanged,
+}: {
+  stage: ZStreamStage;
+  component: string;
+  /** z-stream-safe target version from the tracker, if any. */
+  target: string;
+  safeMode: boolean;
+  liveLogs: Record<string, string[]>;
+  version: string;
+  onChanged: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const [log, setLog] = useState("");
+  const [open, setOpen] = useState(false);
+
+  useEffect(() => {
+    api
+      .getZStreamStageLog(version, stage.stage_key, stage.sub_key)
+      .then((r) => setLog(r.log || ""))
+      .catch(() => {});
+  }, [version, stage.status]);
+
+  const live = liveLogs[`version_bump:${stage.sub_key}`] || [];
+  const logText = live.length > 0 ? live.join("\n") : log;
+  const artifacts = (stage.artifacts || {}) as SyncDepsArtifacts;
+
+  const run = async () => {
+    setBusy(true);
+    setErr(null);
+    try {
+      await api.runZStreamStage(version, stage.stage_key, {
+        subKey: stage.sub_key,
+        force: true,
+      });
+      setOpen(true);
+      onChanged();
+    } catch (e: any) {
+      setErr(e.message || "Failed to start");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="border border-terminal-border rounded-lg p-3 space-y-2">
+      <div className="flex items-center justify-between gap-3 flex-wrap">
+        <div>
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-bold text-terminal-text">
+              Sync deps · {component}
+            </span>
+            {stage.status !== "not_started" && statusBadge(stage.status)}
+          </div>
+          <p className="text-[10px] text-terminal-muted mt-0.5">
+            {target
+              ? `go get/tidy/vendor ${component} → v${target} on a new branch, then opens a PR.`
+              : `No rebased ${component} target from Step 0 — nothing to sync yet.`}
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            className={safeMode ? btnGhost : btnWarn}
+            disabled={busy || stage.status === "running" || !target}
+            title={
+              !target
+                ? "Run Step 0's rebase PR for this component first"
+                : safeMode
+                  ? "Safe mode is on — runs with --dry-run, nothing pushed"
+                  : "Edits go.mod/go.sum/vendor on a new branch and opens a PR"
+            }
+            onClick={run}
+          >
+            {stage.status === "running" ? "Syncing…" : "Sync deps"}
+          </button>
+          <button className={btnGhost} onClick={() => setOpen((o) => !o)}>
+            {open ? "Hide" : "Details"}
+          </button>
+        </div>
+      </div>
+      {err && <div className="text-xs text-terminal-red">{err}</div>}
+      {open && (
+        <>
+          <SyncDepsResult artifacts={artifacts} />
+          <LogView text={logText} />
+        </>
+      )}
+    </div>
+  );
+}
+
 /**
  * Step 0 — Rebase, driven by `rebase_automation.sh` (cert-manager-operator
  * PR #445). Inputs are the NEW_ and OLD_ version env vars; the OLD_ ones may
@@ -198,6 +341,8 @@ export default function VersionBumpPanel({
   const dry = stages.find((s) => s.sub_key === "dry_run");
   const apply = stages.find((s) => s.sub_key === "apply");
   const pr = stages.find((s) => s.sub_key === "pr");
+  const syncCertManager = stages.find((s) => s.sub_key === "sync_deps_cert-manager");
+  const syncIstioCsr = stages.find((s) => s.sub_key === "sync_deps_istio-csr");
 
   const [form, setForm] = useState({
     upstream_version: run.upstream_version || "",
@@ -301,11 +446,23 @@ export default function VersionBumpPanel({
   // branch and makes the operator-version edits itself, so it does NOT depend
   // on dry-run/apply. Those (#445) are only needed when an operand version
   // (cert-manager / istio-csr) actually changes.
-  const operandChange =
-    (!!bare(form.upstream_version) &&
-      bare(form.upstream_version) !== bare(form.previous_upstream_version)) ||
-    (!!bare(form.istio_csr_version) &&
-      bare(form.istio_csr_version) !== bare(form.previous_istio_csr_version));
+  // Same "changed on the same X.Y line" test the backend's rebase_target()
+  // uses — only then does sync-operand-deps.sh get a --to target.
+  const sameLine = (a: string, b: string) =>
+    a.split(".").slice(0, 2).join(".") === b.split(".").slice(0, 2).join(".");
+  const certManagerTarget =
+    bare(form.upstream_version) &&
+    bare(form.upstream_version) !== bare(form.previous_upstream_version) &&
+    sameLine(bare(form.upstream_version), bare(form.previous_upstream_version || bare(form.upstream_version)))
+      ? bare(form.upstream_version)
+      : "";
+  const istioCsrTarget =
+    bare(form.istio_csr_version) &&
+    bare(form.istio_csr_version) !== bare(form.previous_istio_csr_version) &&
+    sameLine(bare(form.istio_csr_version), bare(form.previous_istio_csr_version || bare(form.istio_csr_version)))
+      ? bare(form.istio_csr_version)
+      : "";
+  const operandChange = !!certManagerTarget || !!istioCsrTarget;
   // apply leaves edits/commits on the checked-out branch, which the PR
   // script refuses (dirty tree) or ignores (starts from origin). Warn.
   const applyRan = apply.status === "completed" && !safeMode;
@@ -341,6 +498,44 @@ export default function VersionBumpPanel({
           Apply left changes on the operator checkout. Commit them as their own PR
           (or <span className="font-mono">git stash</span>) before opening the version
           PR — the PR script refuses a dirty checkout.
+        </div>
+      )}
+
+      {/* ── Sync operand deps (sync-operand-deps.sh) ──────── */}
+      {(syncCertManager || syncIstioCsr) && (
+        <div className="space-y-2">
+          <h3 className="text-xs font-bold text-terminal-muted uppercase tracking-wider">
+            Sync dependencies <span className="normal-case font-normal">(optional)</span>
+          </h3>
+          <p className="text-[10px] text-terminal-muted">
+            Bridges Step 0's operand rebase PR and the version bump: refreshes
+            go.mod/go.sum/vendor for the component Step 0 rebased, on its own
+            branch and PR.{" "}
+            <span className="font-mono">bump-operator-version.sh</span> only
+            edits version strings — it assumes vendoring is already correct.
+          </p>
+          {syncCertManager && (
+            <SyncDepsRow
+              stage={syncCertManager}
+              component="cert-manager"
+              target={certManagerTarget}
+              safeMode={safeMode}
+              liveLogs={liveLogs}
+              version={run.version}
+              onChanged={onChanged}
+            />
+          )}
+          {syncIstioCsr && (
+            <SyncDepsRow
+              stage={syncIstioCsr}
+              component="istio-csr"
+              target={istioCsrTarget}
+              safeMode={safeMode}
+              liveLogs={liveLogs}
+              version={run.version}
+              onChanged={onChanged}
+            />
+          )}
         </div>
       )}
 

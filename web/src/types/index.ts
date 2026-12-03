@@ -337,6 +337,15 @@ export interface RebaseArtifacts {
   errors?: string[];
 }
 
+/** Artifact emitted by sync-operand-deps.sh. */
+export interface SyncDepsArtifacts {
+  status?: "up_to_date" | "dry_run" | "committed" | "pushed" | string;
+  module?: string;
+  to?: string;
+  branch?: string;
+  pr_url?: string;
+}
+
 export interface ZStreamToolCheck {
   name: string;
   purpose: string;

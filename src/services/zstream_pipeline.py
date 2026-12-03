@@ -81,7 +81,11 @@ STAGES: tuple[StageDef, ...] = (
     # Version bump: bump-operator-version.sh ("pr") branches from the release
     # branch, bumps the operator version and opens the PR on its own.
     # rebase_automation.sh (PR #445, dry_run/apply) is optional and only for
-    # an operand rebase; see OPTIONAL_SUB_STAGES.
+    # an operand rebase; see OPTIONAL_SUB_STAGES. sync-operand-deps.sh
+    # ("sync_deps_<component>") is the one step that bridges Step 0's operand
+    # fork rebase and "Open version PR": it refreshes go.mod/go.sum/vendor on
+    # the operator repo for the component Step 0 rebased. Also optional —
+    # most z-streams (CVE-only, no operand version change) never need it.
     StageDef(
         "version_bump",
         "Version Bump",
@@ -90,6 +94,8 @@ STAGES: tuple[StageDef, ...] = (
         sub_stages=(
             ("dry_run", "Dry-run bump", "rebase_automation"),
             ("apply", "Apply bump", "rebase_automation"),
+            ("sync_deps_cert-manager", "Sync deps · cert-manager", "sync_operand_deps"),
+            ("sync_deps_istio-csr", "Sync deps · istio-csr", "sync_operand_deps"),
             ("pr", "Open version PR", "version_bump"),
         ),
     ),
@@ -115,10 +121,16 @@ STAGES: tuple[StageDef, ...] = (
 
 OPTIONAL_STAGE_KEYS = frozenset(s.key for s in STAGES if s.optional)
 
-# rebase_automation.sh (PR #445) dry-run/apply are only needed for an operand
-# rebase. The version PR (bump-operator-version.sh) works from the release
-# branch on its own, so these never block the PR step or anything after it.
-OPTIONAL_SUB_STAGES = frozenset({("version_bump", "dry_run"), ("version_bump", "apply")})
+# rebase_automation.sh (PR #445) dry-run/apply, and sync-operand-deps.sh, are
+# only needed for an operand rebase. The version PR (bump-operator-version.sh)
+# works from the release branch on its own, so none of these ever block the
+# PR step or anything after it.
+OPTIONAL_SUB_STAGES = frozenset({
+    ("version_bump", "dry_run"),
+    ("version_bump", "apply"),
+    ("version_bump", "sync_deps_cert-manager"),
+    ("version_bump", "sync_deps_istio-csr"),
+})
 
 STAGE_BY_KEY: dict[str, StageDef] = {s.key: s for s in STAGES}
 
@@ -448,6 +460,27 @@ def build_script_args(
             args.append("--skip-commit")
         # Honour a caller-supplied --step N (the script runs all 4 by default).
         return args + extra
+
+    # sync-operand-deps.sh: refresh go.mod/go.sum/vendor on the operator repo
+    # for one operand, after Step 0's rebase merged into that operand's fork.
+    # Target comes from the same rebase-check fields the rebase-PR action
+    # uses, so it is always the same z-stream-safe (same X.Y line) version.
+    if key == "version_bump" and sub.startswith("sync_deps_"):
+        component = sub[len("sync_deps_"):]
+        target = rebase_target(run, component)
+        args = ["--component", component]
+        if target:
+            args += ["--to", f"v{target}"]
+        operator = repo_dirs.get("cert-manager-operator")
+        if operator:
+            args += ["--repo-dir", operator]
+        if run.branch_name:
+            args += ["--operator-branch", run.branch_name]
+        if run.jira_key:
+            args += ["--jira", run.jira_key]
+        if cfg.fork_remote:
+            args += ["--push-remote", cfg.fork_remote]
+        return args + safe("--dry-run") + extra
 
     # CVE analysis is dashboard-owned and works on the selected CVEs.
     if key == "cve_selection":
