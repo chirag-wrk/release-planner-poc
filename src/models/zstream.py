@@ -28,7 +28,7 @@ class ZStreamRun(Base):
     csv_name: Mapped[str] = mapped_column(String(128), default="")
     replaces_csv: Mapped[str] = mapped_column(String(128), default="")
     upstream_version: Mapped[str] = mapped_column(String(32), default="")
-    # Rebase inputs (rebase_automation.sh NEW_*/OLD_* env vars)
+    # Operand version targets for this z-stream (seeded by the rebase check)
     istio_csr_version: Mapped[str] = mapped_column(String(32), default="")
     previous_upstream_version: Mapped[str] = mapped_column(String(32), default="")
     previous_istio_csr_version: Mapped[str] = mapped_column(String(32), default="")

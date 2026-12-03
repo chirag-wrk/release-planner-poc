@@ -281,14 +281,6 @@ export interface ReleaseYamlOut {
   exists_on_disk: boolean;
 }
 
-export interface RebaseInputs {
-  upstream_version?: string;
-  istio_csr_version?: string;
-  previous_version?: string;
-  previous_upstream_version?: string;
-  previous_istio_csr_version?: string;
-}
-
 /** One component inspected by the rebase check. */
 export interface RebaseComponent {
   name: string;
@@ -313,28 +305,13 @@ export interface RebaseCheckArtifacts {
   rebase_available?: boolean;
 }
 
-/** Structured summary parsed from rebase_automation.sh output. */
-export interface RebaseStepResult {
-  step: string;
-  title: string;
-  status: string;
-  detail: string;
-}
-
-export interface RebaseVersionChange {
-  component: string;
-  from: string;
-  to: string;
-}
-
-export interface RebaseArtifacts {
-  dry_run?: boolean;
-  detected_versions?: Record<string, string>;
-  version_changes?: RebaseVersionChange[];
-  steps?: RebaseStepResult[];
-  planned_changes?: string[];
-  modified_files?: string[];
-  errors?: string[];
+/** Artifact emitted by sync-operand-deps.sh. */
+export interface SyncDepsArtifacts {
+  status?: "up_to_date" | "dry_run" | "committed" | "pushed" | string;
+  module?: string;
+  to?: string;
+  branch?: string;
+  pr_url?: string;
 }
 
 export interface ZStreamToolCheck {

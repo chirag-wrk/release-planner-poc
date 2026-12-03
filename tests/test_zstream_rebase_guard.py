@@ -57,13 +57,13 @@ class TestUnlock:
     def _stage(self, key, sub, order, status):
         return SimpleNamespace(stage_key=key, sub_key=sub, order=order, status=status)
 
-    def test_pr_not_blocked_by_rebase_automation(self):
+    def test_pr_not_blocked_by_optional_sync_deps(self):
         stages = [
             self._stage("create_tracker", "", 10, "completed"),
             self._stage("cve_selection", "", 20, "completed"),
             self._stage("release_yaml", "", 30, "completed"),
-            self._stage("version_bump", "dry_run", 40, "not_started"),
-            self._stage("version_bump", "apply", 41, "not_started"),
+            self._stage("version_bump", "sync_deps_cert-manager", 40, "not_started"),
+            self._stage("version_bump", "sync_deps_istio-csr", 41, "not_started"),
             self._stage("version_bump", "pr", 42, "not_started"),
             self._stage("art_prep", "art_files", 50, "not_started"),
         ]
@@ -132,6 +132,71 @@ class TestRebasePrWiring:
         stage = SimpleNamespace(stage_key="rebase_check", sub_key="")
         args = pipeline.build_script_args(self._run(), stage)
         assert args[0] == "--config" and "--branch" in args
+
+
+class TestSyncOperandDepsWiring:
+    """CM-1543 follow-up: sync-operand-deps.sh bridges Step 0's operand rebase
+    and the version bump's PR (bump-operator-version.sh never touches
+    go.mod/go.sum/vendor)."""
+
+    def _run(self, **kw):
+        base = dict(
+            version="1.20.2", branch_name="cert-manager-1.20", jira_key="CM-1541",
+            upstream_version="1.20.5", previous_upstream_version="1.20.4",
+            istio_csr_version="0.17.0", previous_istio_csr_version="0.17.0",
+        )
+        base.update(kw)
+        return SimpleNamespace(**base)
+
+    def test_stage_rows_include_sync_deps_sub_stages(self):
+        rows = pipeline.stage_rows_for_new_run("r1")
+        subs = {(r.stage_key, r.sub_key) for r in rows}
+        assert ("version_bump", "sync_deps_cert-manager") in subs
+        assert ("version_bump", "sync_deps_istio-csr") in subs
+        # The retired rebase_automation.sh dry-run/apply steps stay gone.
+        assert ("version_bump", "dry_run") not in subs
+        assert ("version_bump", "apply") not in subs
+        sdef = pipeline.STAGE_BY_KEY["version_bump"]
+        assert pipeline.script_key_for(sdef, "sync_deps_cert-manager") == "sync_operand_deps"
+        assert pipeline.stage_title(sdef, "sync_deps_cert-manager") == "Sync deps · cert-manager"
+
+    def test_sync_deps_never_blocks_the_pr_step(self):
+        assert ("version_bump", "sync_deps_cert-manager") in pipeline.OPTIONAL_SUB_STAGES
+        assert ("version_bump", "sync_deps_istio-csr") in pipeline.OPTIONAL_SUB_STAGES
+        rows = pipeline.stage_rows_for_new_run("r1")
+        # Complete every required stage before version_bump; leave both sync
+        # sub-stages not_started to prove they do not gate the PR step.
+        for r in rows:
+            if r.order < pipeline.STAGE_BY_KEY["version_bump"].order * 10:
+                r.status = "completed"
+        pr = next(r for r in rows if r.stage_key == "version_bump" and r.sub_key == "pr")
+        assert pipeline.is_unlocked(pr, rows) is True
+
+    def test_build_args(self, monkeypatch):
+        from src.core import config as cfgmod
+        settings = cfgmod.AppConfig.model_validate({"zstream": {
+            "safe_mode": True, "fork_remote": "fork",
+            "repo_dirs": {"cert-manager-operator": "/src/cmo"},
+        }})
+        monkeypatch.setattr(cfgmod, "get_settings", lambda: settings)
+        stage = SimpleNamespace(stage_key="version_bump", sub_key="sync_deps_cert-manager")
+        args = pipeline.build_script_args(self._run(), stage)
+        assert args == [
+            "--component", "cert-manager", "--to", "v1.20.5", "--repo-dir", "/src/cmo",
+            "--operator-branch", "cert-manager-1.20", "--jira", "CM-1541",
+            "--push-remote", "fork", "--dry-run",
+        ]
+        settings.zstream.safe_mode = False
+        assert "--dry-run" not in pipeline.build_script_args(self._run(), stage)
+
+    def test_build_args_no_target_omits_to(self, monkeypatch):
+        """istio-csr unchanged in this run -> no --to, but the flag set stays valid."""
+        from src.core import config as cfgmod
+        monkeypatch.setattr(cfgmod, "get_settings", lambda: cfgmod.AppConfig())
+        stage = SimpleNamespace(stage_key="version_bump", sub_key="sync_deps_istio-csr")
+        args = pipeline.build_script_args(self._run(), stage)
+        assert "--to" not in args
+        assert args[:2] == ["--component", "istio-csr"]
 
 
 class TestRenderState:

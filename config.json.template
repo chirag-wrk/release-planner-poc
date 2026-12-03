@@ -75,7 +75,7 @@
     "scripts": {
       "rebase_check": "scripts/check_rebase.py",
       "rebase_pr": "scripts/art/rebase-operand.sh",
-      "rebase_automation": "rebase_automation.sh",
+      "sync_operand_deps": "scripts/art/sync-operand-deps.sh",
       "validate_state": "scripts/validate-release-state.sh",
       "cve_analysis": "scripts/analyze_cve_comments.py",
       "version_bump": "scripts/art/bump-operator-version.sh",

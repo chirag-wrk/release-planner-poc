@@ -80,16 +80,19 @@ STAGES: tuple[StageDef, ...] = (
     StageDef("release_yaml", "release-state.yaml", "ui", 3, script_key="validate_state"),
     # Version bump: bump-operator-version.sh ("pr") branches from the release
     # branch, bumps the operator version and opens the PR on its own.
-    # rebase_automation.sh (PR #445, dry_run/apply) is optional and only for
-    # an operand rebase; see OPTIONAL_SUB_STAGES.
+    # sync-operand-deps.sh ("sync_deps_<component>") is the one step that
+    # bridges Step 0's operand fork rebase and "Open version PR": it refreshes
+    # go.mod/go.sum/vendor on the operator repo for the component Step 0
+    # rebased. It is optional — most z-streams (CVE-only, no operand version
+    # change) never need it.
     StageDef(
         "version_bump",
         "Version Bump",
         "group",
         4,
         sub_stages=(
-            ("dry_run", "Dry-run bump", "rebase_automation"),
-            ("apply", "Apply bump", "rebase_automation"),
+            ("sync_deps_cert-manager", "Sync deps · cert-manager", "sync_operand_deps"),
+            ("sync_deps_istio-csr", "Sync deps · istio-csr", "sync_operand_deps"),
             ("pr", "Open version PR", "version_bump"),
         ),
     ),
@@ -115,10 +118,13 @@ STAGES: tuple[StageDef, ...] = (
 
 OPTIONAL_STAGE_KEYS = frozenset(s.key for s in STAGES if s.optional)
 
-# rebase_automation.sh (PR #445) dry-run/apply are only needed for an operand
-# rebase. The version PR (bump-operator-version.sh) works from the release
-# branch on its own, so these never block the PR step or anything after it.
-OPTIONAL_SUB_STAGES = frozenset({("version_bump", "dry_run"), ("version_bump", "apply")})
+# sync-operand-deps.sh is only needed for an operand rebase. The version PR
+# (bump-operator-version.sh) works from the release branch on its own, so it
+# never blocks the PR step or anything after it.
+OPTIONAL_SUB_STAGES = frozenset({
+    ("version_bump", "sync_deps_cert-manager"),
+    ("version_bump", "sync_deps_istio-csr"),
+})
 
 STAGE_BY_KEY: dict[str, StageDef] = {s.key: s for s in STAGES}
 
@@ -220,14 +226,17 @@ async def get_stages(db: AsyncSession, run_id: str) -> list[ZStreamStage]:
     )
     stages = list(result.scalars().all())
 
-    # Drop stages removed from the registry (e.g. cve_analysis was merged
-    # into cve_selection) so old runs don't show orphaned steps.
-    valid_keys = {s.key for s in STAGES}
-    stale = [s for s in stages if s.stage_key not in valid_keys]
+    # Drop stage rows removed from the registry (e.g. cve_analysis was merged
+    # into cve_selection, and the version_bump dry-run/apply steps were
+    # retired with rebase_automation.sh) so old runs don't show orphaned steps.
+    expected_keys = {
+        (r.stage_key, r.sub_key) for r in stage_rows_for_new_run(run_id)
+    }
+    stale = [s for s in stages if (s.stage_key, s.sub_key) not in expected_keys]
     for s in stale:
         await db.delete(s)
     if stale:
-        stages = [s for s in stages if s.stage_key in valid_keys]
+        stages = [s for s in stages if (s.stage_key, s.sub_key) in expected_keys]
 
     # Backfill stages added to the registry after this run was created, and
     # keep orders in sync so gating stays correct across upgrades.
@@ -406,7 +415,6 @@ def build_script_args(
             return []
         return [f for f in flags if f not in extra]
 
-    # rebase_automation.sh is env-var driven and runs inside the operator repo.
     # Read-only discovery against the configured upstream/downstream repos.
     # Raise rebase PR: rebase-operand.sh for one component, target taken from
     # the last rebase check (never a different minor — enforced again by the
@@ -439,15 +447,26 @@ def build_script_args(
             args += ["--branch", run.branch_name]
         return args + extra
 
-    # rebase_automation.sh does the local version edits (deps, Makefile, CSV).
-    if key == "version_bump" and sub in ("dry_run", "apply"):
-        args = []
-        if sub == "dry_run" or cfg.safe_mode:
-            args.append("--dry-run")
-        if cfg.safe_mode:
-            args.append("--skip-commit")
-        # Honour a caller-supplied --step N (the script runs all 4 by default).
-        return args + extra
+    # sync-operand-deps.sh: refresh go.mod/go.sum/vendor on the operator repo
+    # for one operand, after Step 0's rebase merged into that operand's fork.
+    # Target comes from the same rebase-check fields the rebase-PR action
+    # uses, so it is always the same z-stream-safe (same X.Y line) version.
+    if key == "version_bump" and sub.startswith("sync_deps_"):
+        component = sub[len("sync_deps_"):]
+        target = rebase_target(run, component)
+        args = ["--component", component]
+        if target:
+            args += ["--to", f"v{target}"]
+        operator = repo_dirs.get("cert-manager-operator")
+        if operator:
+            args += ["--repo-dir", operator]
+        if run.branch_name:
+            args += ["--operator-branch", run.branch_name]
+        if run.jira_key:
+            args += ["--jira", run.jira_key]
+        if cfg.fork_remote:
+            args += ["--push-remote", cfg.fork_remote]
+        return args + safe("--dry-run") + extra
 
     # CVE analysis is dashboard-owned and works on the selected CVEs.
     if key == "cve_selection":
@@ -502,38 +521,6 @@ def build_script_args(
     return args + extra
 
 
-def build_script_env(run: ZStreamRun, stage: ZStreamStage) -> tuple[dict, str | None]:
-    """Env vars and working directory for a stage's script.
-
-    rebase_automation.sh (PR #445) takes NEW_*/OLD_* version env vars and must
-    run inside the cert-manager-operator checkout.
-    """
-    from src.core.config import get_settings
-
-    # Only rebase_automation.sh needs the NEW_/OLD_ env vars and the operator
-    # checkout as its working directory.
-    if stage.stage_key != "version_bump" or stage.sub_key not in ("dry_run", "apply"):
-        return {}, None
-
-    repo = get_settings().zstream.repo_dirs.get("cert-manager-operator") or None
-
-    def bare(value: str | None) -> str:
-        """The script validates X.Y.Z semver, so strip any leading 'v'."""
-        return (value or "").strip().lstrip("v")
-
-    # OLD_* are optional — the script auto-detects them from the Makefile
-    # when left unset, so only send what the user actually provided.
-    env = {
-        "NEW_BUNDLE_VERSION": bare(run.version),
-        "NEW_CERT_MANAGER_VERSION": bare(run.upstream_version),
-        "NEW_ISTIO_CSR_VERSION": bare(run.istio_csr_version),
-        "OLD_BUNDLE_VERSION": bare(run.previous_version),
-        "OLD_CERT_MANAGER_VERSION": bare(run.previous_upstream_version),
-        "OLD_ISTIO_CSR_VERSION": bare(run.previous_istio_csr_version),
-    }
-    return {k: v for k, v in env.items() if v}, repo
-
-
 async def _publish_progress(run: ZStreamRun, stage: ZStreamStage) -> None:
     await sse_broker.publish(
         "zstream_progress",
@@ -566,7 +553,6 @@ async def execute_stage(
     await _publish_progress(run, stage)
 
     args = build_script_args(run, stage, extra_args)
-    env_extra, cwd = build_script_env(run, stage)
 
     result = await run_script(
         script_key=script_key_for(sdef, stage.sub_key),
@@ -574,8 +560,6 @@ async def execute_stage(
         stage_key=stage.stage_key,
         sub_key=stage.sub_key,
         version=run.version,
-        env_extra=env_extra,
-        cwd=cwd,
     )
 
     stage.exit_code = result["exit_code"]
@@ -584,13 +568,6 @@ async def execute_stage(
     stage.completed_at = _now()
 
     artifacts = dict(result["artifacts"])
-    # rebase_automation.sh has no ::artifact:: support, so derive a structured
-    # summary from its tagged log output. The check sub-stage emits real
-    # artifacts and must not be parsed.
-    if stage.stage_key == "version_bump" and stage.sub_key in ("dry_run", "apply"):
-        from src.services.rebase_parser import parse_rebase_log
-
-        artifacts.update(parse_rebase_log(result["log"]))
 
     if artifacts:
         stage.artifacts_json = json.dumps(artifacts)
