@@ -16,7 +16,6 @@ from src.schemas.zstream import (
     JqlCveHit,
     JqlSearchOut,
     JqlSearchRequest,
-    RebaseInputsUpdate,
     ManualStageUpdate,
     ReleaseYamlOut,
     ReleaseYamlUpdate,
@@ -395,27 +394,6 @@ async def put_selected_cves(db: DBSession, version: str, req: CveSelectionUpdate
     await pipeline.set_selected_cves(
         db, run, req.cve_ids, req.mark_completed, req.jql
     )
-    stages = await pipeline.get_stages(db, run.id)
-    return _run_out(run, stages)
-
-
-@router.put("/runs/{version}/rebase-inputs", response_model=ZStreamRunOut)
-async def put_rebase_inputs(db: DBSession, version: str, req: RebaseInputsUpdate):
-    """Save the NEW_*/OLD_* versions used by rebase_automation.sh."""
-    run = await _require_run(db, version)
-    for field in (
-        "upstream_version",
-        "istio_csr_version",
-        "previous_version",
-        "previous_upstream_version",
-        "previous_istio_csr_version",
-    ):
-        value = getattr(req, field)
-        if value is not None:
-            setattr(run, field, value.strip())
-    run.updated_at = pipeline._now()
-    await db.commit()
-
     stages = await pipeline.get_stages(db, run.id)
     return _run_out(run, stages)
 

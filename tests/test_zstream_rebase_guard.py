@@ -57,13 +57,13 @@ class TestUnlock:
     def _stage(self, key, sub, order, status):
         return SimpleNamespace(stage_key=key, sub_key=sub, order=order, status=status)
 
-    def test_pr_not_blocked_by_rebase_automation(self):
+    def test_pr_not_blocked_by_optional_sync_deps(self):
         stages = [
             self._stage("create_tracker", "", 10, "completed"),
             self._stage("cve_selection", "", 20, "completed"),
             self._stage("release_yaml", "", 30, "completed"),
-            self._stage("version_bump", "dry_run", 40, "not_started"),
-            self._stage("version_bump", "apply", 41, "not_started"),
+            self._stage("version_bump", "sync_deps_cert-manager", 40, "not_started"),
+            self._stage("version_bump", "sync_deps_istio-csr", 41, "not_started"),
             self._stage("version_bump", "pr", 42, "not_started"),
             self._stage("art_prep", "art_files", 50, "not_started"),
         ]
@@ -153,6 +153,9 @@ class TestSyncOperandDepsWiring:
         subs = {(r.stage_key, r.sub_key) for r in rows}
         assert ("version_bump", "sync_deps_cert-manager") in subs
         assert ("version_bump", "sync_deps_istio-csr") in subs
+        # The retired rebase_automation.sh dry-run/apply steps stay gone.
+        assert ("version_bump", "dry_run") not in subs
+        assert ("version_bump", "apply") not in subs
         sdef = pipeline.STAGE_BY_KEY["version_bump"]
         assert pipeline.script_key_for(sdef, "sync_deps_cert-manager") == "sync_operand_deps"
         assert pipeline.stage_title(sdef, "sync_deps_cert-manager") == "Sync deps · cert-manager"

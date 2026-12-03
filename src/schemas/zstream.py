@@ -107,15 +107,6 @@ class CveSelectionUpdate(BaseModel):
     jql: str | None = None
 
 
-class RebaseInputsUpdate(BaseModel):
-    """NEW_*/OLD_* versions passed to rebase_automation.sh."""
-    upstream_version: str | None = None
-    istio_csr_version: str | None = None
-    previous_version: str | None = None
-    previous_upstream_version: str | None = None
-    previous_istio_csr_version: str | None = None
-
-
 class JqlSearchRequest(BaseModel):
     jql: str
     max_results: int = 200

@@ -16,7 +16,6 @@ import type {
   ReleaseYamlOut,
   JqlSearchOut,
   ZStreamPreflight,
-  RebaseInputs,
 } from "../types";
 
 const BASE = "/api/v1";
@@ -234,19 +233,6 @@ export const api = {
   },
 
   getZStreamPreflight: () => fetchJSON<ZStreamPreflight>(`${BASE}/zstream/preflight`),
-
-  saveRebaseInputs: async (version: string, inputs: RebaseInputs) => {
-    const res = await fetch(
-      `${BASE}/zstream/runs/${encodeURIComponent(version)}/rebase-inputs`,
-      {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(inputs),
-      },
-    );
-    if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
-    return res.json() as Promise<ZStreamRun>;
-  },
 
   generateReleaseYaml: async (version: string) => {
     const res = await fetch(
