@@ -695,12 +695,21 @@ async def _apply_post_stage_effects(
             logger.info("Versions changed for %s — reset CVE analysis", run.version)
         return
 
-    # The analysis script returns the chai-bot prompt to paste into Slack.
+    # The analysis script returns the triage output: the chai-bot prompt to
+    # paste into Slack, the bucketed CVEs, and the per-bucket PR-raising prompts.
     if stage.stage_key == "cve_selection":
         prompt = artifacts.get("chaibot_prompt") or artifacts.get("prompt")
         if isinstance(prompt, str) and prompt.strip():
             run.chaibot_prompt = prompt
             logger.info("Stored chai-bot prompt for %s", run.version)
+        buckets = artifacts.get("buckets")
+        if isinstance(buckets, dict):
+            run.cve_buckets_json = json.dumps(buckets)
+            logger.info("Stored %d CVE buckets for %s", len(buckets), run.version)
+        pr_prompts = artifacts.get("pr_prompts")
+        if isinstance(pr_prompts, list):
+            run.cve_pr_prompts_json = json.dumps(pr_prompts)
+            logger.info("Stored %d PR prompt(s) for %s", len(pr_prompts), run.version)
         return
 
     return

@@ -46,6 +46,8 @@ class ZStreamRunOut(BaseModel):
     selected_cve_ids: list[str] = []
     cve_jql: str = ""
     chaibot_prompt: str = ""
+    cve_buckets: dict[str, list[str]] = {}
+    cve_pr_prompts: list[dict[str, Any]] = []
     notes: str = ""
     created_at: datetime
     updated_at: datetime

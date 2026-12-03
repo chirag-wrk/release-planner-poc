@@ -171,6 +171,13 @@ export interface ZStreamStage {
   optional: boolean;
 }
 
+/** One per actionable bucket: the ordered steps an agent follows to raise a PR. */
+export interface ZStreamPrPrompt {
+  bucket: string;
+  title: string;
+  steps: string[];
+}
+
 export interface ZStreamRun {
   id: string;
   version: string;
@@ -191,6 +198,8 @@ export interface ZStreamRun {
   selected_cve_ids: string[];
   cve_jql: string;
   chaibot_prompt: string;
+  cve_buckets: Record<string, string[]>;
+  cve_pr_prompts: ZStreamPrPrompt[];
   notes: string;
   created_at: string;
   updated_at: string;
