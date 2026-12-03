@@ -28,6 +28,18 @@
     "email": "<your-redhat-email@redhat.com>",
     "api_token": "<your-atlassian-api-token>"
   },
+  "llm": {
+    "enabled": false,
+    "provider": "openai",
+    "api_key": "",
+    "base_url": "https://api.openai.com/v1",
+    "model": "",
+    "system_prompt_path": "automation/skills/zstream-cve-triage/system-prompt.md",
+    "skill_path": "automation/skills/zstream-cve-triage/SKILL.md",
+    "temperature": 0.0,
+    "max_tokens": 2000,
+    "timeout_s": 120
+  },
   "zstream": {
     "scripts_repo_path": "automation",
     "python_bin": "python3",

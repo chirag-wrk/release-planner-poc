@@ -11,6 +11,15 @@ const SEV_ORDER: Record<string, number> = {
   UNKNOWN: 4,
 };
 
+// Display order for the triage buckets (matches the zstream-cve-triage skill).
+const BUCKET_ORDER = [
+  "version-bump",
+  "trivial-backport",
+  "non-trivial-backport",
+  "needs-review",
+  "not-affected",
+];
+
 const SEV_CLS: Record<string, string> = {
   CRITICAL: "text-red-400",
   HIGH: "text-orange-400",
@@ -161,6 +170,14 @@ export default function CveSelectionPanel({
       setErr(e.message || "Failed to start analysis");
     } finally {
       setBusy(false);
+    }
+  };
+
+  const copyText = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      setErr("Clipboard unavailable — select the text and copy manually.");
     }
   };
 
@@ -335,8 +352,80 @@ export default function CveSelectionPanel({
       </div>
 
       {/* Analysis output */}
-      {(log || run.chaibot_prompt) && (
+      {(log || run.chaibot_prompt || Object.keys(run.cve_buckets || {}).length > 0) && (
         <div className="space-y-3 pt-2 border-t border-terminal-border">
+          {/* Triage buckets: every selected CVE categorized per the skill */}
+          {run.cve_buckets && Object.keys(run.cve_buckets).length > 0 && (
+            <div>
+              <h3 className="text-xs font-bold text-terminal-muted uppercase tracking-wider mb-1">
+                CVE buckets
+              </h3>
+              <div className="grid gap-2 sm:grid-cols-2">
+                {BUCKET_ORDER.filter((b) => (run.cve_buckets[b] || []).length > 0).map(
+                  (bucket) => (
+                    <div
+                      key={bucket}
+                      className="bg-terminal-bg border border-terminal-border rounded p-2"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-bold text-terminal-accent">
+                          {bucket}
+                        </span>
+                        <span className="text-[10px] text-terminal-muted">
+                          {(run.cve_buckets[bucket] || []).length}
+                        </span>
+                      </div>
+                      <div className="mt-1 flex flex-wrap gap-1">
+                        {(run.cve_buckets[bucket] || []).map((cve) => (
+                          <span
+                            key={cve}
+                            className="text-[10px] font-mono text-terminal-text bg-terminal-surface/60 rounded px-1.5 py-0.5"
+                          >
+                            {cve}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  ),
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* PR-raising prompts: one per actionable bucket, for a downstream agent */}
+          {run.cve_pr_prompts && run.cve_pr_prompts.length > 0 && (
+            <div className="space-y-2">
+              <h3 className="text-xs font-bold text-terminal-muted uppercase tracking-wider">
+                PR prompts (raise fix PR to main)
+              </h3>
+              {run.cve_pr_prompts.map((pr, i) => (
+                <div
+                  key={`${pr.bucket}-${i}`}
+                  className="bg-terminal-bg border border-terminal-border rounded p-3"
+                >
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <span className="text-xs font-bold text-terminal-text">
+                      {pr.title || pr.bucket}
+                    </span>
+                    <button
+                      className={btnGreen}
+                      onClick={() => copyText(pr.steps.join("\n"))}
+                    >
+                      Copy steps
+                    </button>
+                  </div>
+                  <ol className="list-decimal list-inside space-y-0.5 text-[11px] text-terminal-muted font-mono">
+                    {pr.steps.map((s, j) => (
+                      <li key={j} className="whitespace-pre-wrap">
+                        {s}
+                      </li>
+                    ))}
+                  </ol>
+                </div>
+              ))}
+            </div>
+          )}
+
           {run.chaibot_prompt && (
             <div>
               <div className="flex items-center justify-between gap-2 mb-1">

@@ -93,6 +93,8 @@ def _run_out(run: ZStreamRun, stages: list[ZStreamStage]) -> ZStreamRunOut:
         selected_cve_ids=_loads(run.selected_cve_ids_json, []),
         cve_jql=run.cve_jql or "",
         chaibot_prompt=run.chaibot_prompt or "",
+        cve_buckets=_loads(run.cve_buckets_json, {}),
+        cve_pr_prompts=_loads(run.cve_pr_prompts_json, []),
         notes=run.notes,
         created_at=run.created_at,
         updated_at=run.updated_at,

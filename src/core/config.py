@@ -91,6 +91,29 @@ class ZStreamConfig(BaseModel):
     default_ocp_versions: list[str] = Field(default_factory=list)
 
 
+class LLMConfig(BaseModel):
+    """LLM used by the CVE triage step (zstream-cve-triage skill).
+
+    `api_key` is intentionally left empty in config.json.template; fill it in the
+    git-ignored config.json (or set the LLM_API_KEY env var). When the key is
+    empty or `enabled` is false, the triage script falls back to a deterministic
+    local bucketing instead of calling the LLM, so the pipeline never breaks.
+    """
+
+    enabled: bool = False
+    provider: str = "openai"  # openai-compatible chat/completions API
+    api_key: str = ""
+    base_url: str = "https://api.openai.com/v1"
+    model: str = ""
+    # Dedicated system prompt + skill the triage LLM is invoked with. Relative
+    # paths resolve from the project root.
+    system_prompt_path: str = "automation/skills/zstream-cve-triage/system-prompt.md"
+    skill_path: str = "automation/skills/zstream-cve-triage/SKILL.md"
+    temperature: float = 0.0
+    max_tokens: int = 2000
+    timeout_s: int = 120
+
+
 class AppConfig(BaseModel):
     server: ServerConfig = Field(default_factory=ServerConfig)
     database: DatabaseConfig = Field(default_factory=DatabaseConfig)
@@ -98,6 +121,7 @@ class AppConfig(BaseModel):
     scanner: ScannerConfig = Field(default_factory=ScannerConfig)
     jira: JiraCredentialsConfig = Field(default_factory=JiraCredentialsConfig)
     zstream: ZStreamConfig = Field(default_factory=ZStreamConfig)
+    llm: LLMConfig = Field(default_factory=LLMConfig)
     releases_config: str = "releases.yaml"
 
 
