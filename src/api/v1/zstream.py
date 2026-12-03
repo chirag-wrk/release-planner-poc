@@ -356,6 +356,14 @@ async def update_stage(
         stage.completed_at = (
             pipeline._now() if req.status in pipeline.TERMINAL_OK else None
         )
+        # Completing the final Production Release stage ships the run;
+        # moving it off completed puts the run back in progress.
+        if stage.stage_key == "prod":
+            run.status = (
+                pipeline.PRODUCTION_COMPLETE
+                if stage.status == pipeline.COMPLETED
+                else pipeline.IN_PROGRESS
+            )
     if req.notes is not None:
         stage.notes = req.notes
     if req.artifacts is not None:
@@ -476,11 +484,23 @@ async def reset_run(db: DBSession, version: str, keep_versions: bool = True):
 
 @router.delete("/runs/{version}", status_code=204)
 async def delete_run(db: DBSession, version: str):
-    """Delete the automation for a version so it can be started from scratch."""
+    """Delete the automation for a version so it can be started from scratch.
+
+    Only incomplete automations can be deleted: a run whose Production Release
+    stage completed is a shipped-release record and is kept.
+    """
     run = await _require_run(db, version)
     stages = await pipeline.get_stages(db, run.id)
     if any(s.status == pipeline.RUNNING for s in stages):
         raise HTTPException(status_code=409, detail="A stage is still running; wait for it to finish")
+    if pipeline.is_production_complete(run, stages):
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"v{version} is production complete — shipped releases are kept "
+                "and cannot be deleted"
+            ),
+        )
     await pipeline.delete_run(db, run)
 
 

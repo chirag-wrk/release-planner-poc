@@ -6,6 +6,8 @@ import logging
 import time
 from typing import Any, AsyncGenerator
 
+from sse_starlette import ServerSentEvent
+
 from src.core.config import get_settings
 
 logger = logging.getLogger(__name__)
@@ -39,11 +41,15 @@ class SSEBroker:
             self._subscribers[channel] = []
         return self._subscribers[channel]
 
-    async def subscribe(self, channel: str | None = None) -> AsyncGenerator[str, None]:
+    async def subscribe(self, channel: str | None = None) -> AsyncGenerator[ServerSentEvent, None]:
         cfg = get_settings().sse
         total = sum(len(v) for v in self._subscribers.values())
         if total >= cfg.max_connections:
-            yield f"event: error\ndata: {json.dumps({'error': 'max connections reached'})}\nretry: {cfg.retry_ms}\n\n"
+            yield ServerSentEvent(
+                data=json.dumps({"error": "max connections reached"}),
+                event="error",
+                retry=cfg.retry_ms,
+            )
             return
 
         queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
@@ -53,9 +59,15 @@ class SSEBroker:
                 msg = await queue.get()
                 if msg is None:
                     break
-                event_type = msg.get("event", "message")
-                data = json.dumps(msg.get("data", {}))
-                yield f"event: {event_type}\ndata: {data}\nretry: {cfg.retry_ms}\n\n"
+                # Yield ServerSentEvent objects, not pre-formatted strings:
+                # EventSourceResponse wraps plain strings as the *data* of an
+                # unnamed event, so addEventListener("zstream_log", ...) on the
+                # client would never fire.
+                yield ServerSentEvent(
+                    data=json.dumps(msg.get("data", {})),
+                    event=msg.get("event", "message"),
+                    retry=cfg.retry_ms,
+                )
         finally:
             self._channel_queues(channel).remove(queue)
 

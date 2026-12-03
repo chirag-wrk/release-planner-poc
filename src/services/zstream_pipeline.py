@@ -25,6 +25,12 @@ SKIPPED = "skipped"
 
 TERMINAL_OK = (COMPLETED, SKIPPED)
 
+# Run status values. A run stays "in_progress" until its final Production
+# Release stage is completed. Production-complete runs are a shipped-release
+# record: the API refuses to delete them (see the DELETE /runs endpoint).
+IN_PROGRESS = "in_progress"
+PRODUCTION_COMPLETE = "production_complete"
+
 
 @dataclass(frozen=True)
 class StageDef:
@@ -334,6 +340,17 @@ def is_unlocked(stage: ZStreamStage, all_stages: list[ZStreamStage]) -> bool:
         and other.stage_key not in OPTIONAL_STAGE_KEYS
         and (other.stage_key, other.sub_key) not in OPTIONAL_SUB_STAGES
     )
+
+
+def is_production_complete(run: ZStreamRun, stages: list[ZStreamStage]) -> bool:
+    """True once the run shipped: the final Production Release stage completed.
+
+    The prod stage status is checked directly as well as the run status, so
+    runs completed before the status field was tracked are still protected.
+    """
+    if run.status == PRODUCTION_COMPLETE:
+        return True
+    return any(s.stage_key == "prod" and s.status == COMPLETED for s in stages)
 
 
 def operand_branch(run: ZStreamRun) -> str:
@@ -729,7 +746,7 @@ async def reset_run(db: AsyncSession, run: ZStreamRun, keep_versions: bool = Tru
     for row in stage_rows_for_new_run(run.id):
         db.add(row)
 
-    run.status = "in_progress"
+    run.status = IN_PROGRESS
     run.cve_recheck_pending = False
     if not keep_versions:
         run.upstream_version = ""

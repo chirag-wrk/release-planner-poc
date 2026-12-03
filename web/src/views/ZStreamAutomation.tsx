@@ -70,6 +70,7 @@ function RunLifecycle({
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState<"reset" | "reset-all" | "delete" | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const prodComplete = run.status === "production_complete";
 
   const run_ = async (action: () => Promise<void>) => {
     setBusy(true);
@@ -113,7 +114,12 @@ function RunLifecycle({
           </button>
           <button
             className={btnWarn}
-            disabled={busy}
+            disabled={busy || prodComplete}
+            title={
+              prodComplete
+                ? "Production complete — shipped releases are kept and cannot be deleted"
+                : undefined
+            }
             onClick={() => setConfirming(confirming === "delete" ? null : "delete")}
           >
             Delete automation
@@ -271,6 +277,17 @@ export default function ZStreamAutomation({
     setStepByVersion((prev) => ({ ...prev, [selectedVersion]: s }));
   const logs = liveLogs[selectedVersion] || {};
 
+  // Drop a version's in-memory live log lines (on delete / re-create) so
+  // output from a previous automation never bleeds into a fresh one.
+  const clearLiveLogs = (version: string) => {
+    setLiveLogs((prev) => {
+      if (!(version in prev)) return prev;
+      const next = { ...prev };
+      delete next[version];
+      return next;
+    });
+  };
+
   const loadRun = useCallback(async (version: string) => {
     if (!version) {
       setRun(null);
@@ -347,6 +364,7 @@ export default function ZStreamAutomation({
     setCreating(false);
     const list = await api.getZStreamRuns().catch(() => []);
     onVersionsChange(list);
+    clearLiveLogs(version);
     loadRun(version);
   };
 
@@ -411,6 +429,10 @@ export default function ZStreamAutomation({
           onChanged={refresh}
           onDeleted={() => {
             setStep("overview");
+            // Drop the whole client-side run state with it: stale stages,
+            // stored logs and live SSE log lines all go away.
+            setRun(null);
+            clearLiveLogs(selectedVersion);
             api.getZStreamRuns().then(onVersionsChange).catch(() => {});
           }}
         />

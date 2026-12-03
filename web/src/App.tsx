@@ -1435,6 +1435,7 @@ export default function App() {
                   <option key={r.version} value={r.version}>
                     v{r.version}
                     {r.branch_name ? ` · ${r.branch_name}` : ""}
+                    {r.status === "production_complete" ? " · production complete" : ""}
                   </option>
                 ))}
               </select>
