@@ -706,6 +706,46 @@ async def _apply_post_stage_effects(
     return
 
 
+async def reset_run(db: AsyncSession, run: ZStreamRun, keep_versions: bool = True) -> None:
+    """Restart a run: every stage back to not started, logs/results cleared.
+
+    The tracker (version, branch, channel, Jira key, notes) is kept. With
+    keep_versions=False the rebase-check results, CVE selection, chai-bot
+    prompt and release-state.yaml text are cleared too. Nothing outside the
+    dashboard is touched (PRs, branches, Jira, files on disk stay as they are).
+    """
+    from sqlalchemy import delete as sa_delete
+
+    await db.execute(sa_delete(ZStreamStage).where(ZStreamStage.run_id == run.id))
+    for row in stage_rows_for_new_run(run.id):
+        db.add(row)
+
+    run.status = "in_progress"
+    run.cve_recheck_pending = False
+    if not keep_versions:
+        run.upstream_version = ""
+        run.previous_upstream_version = ""
+        run.istio_csr_version = ""
+        run.previous_istio_csr_version = ""
+        run.selected_cve_ids_json = "[]"
+        run.cve_jql = ""
+        run.chaibot_prompt = ""
+        run.release_yaml_text = ""
+    run.updated_at = _now()
+    await db.commit()
+    logger.info("Reset z-stream run %s (keep_versions=%s)", run.version, keep_versions)
+
+
+async def delete_run(db: AsyncSession, run: ZStreamRun) -> None:
+    """Delete a run and its stages (dashboard data only)."""
+    from sqlalchemy import delete as sa_delete
+
+    await db.execute(sa_delete(ZStreamStage).where(ZStreamStage.run_id == run.id))
+    await db.delete(run)
+    await db.commit()
+    logger.info("Deleted z-stream run %s", run.version)
+
+
 async def clear_cve_recheck(db: AsyncSession, run: ZStreamRun) -> None:
     """Acknowledge the post-rebase CVE re-check."""
     run.cve_recheck_pending = False

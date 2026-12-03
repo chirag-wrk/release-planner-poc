@@ -74,11 +74,16 @@ scanner:
   max_analyze_per_branch: 50
   analyze_cve_allowlist: []
 
+# Effort per (CVE, branch) pair by fix type, in hours (x1.2 when CVSS >= 9).
+# Branch effort (days) = sum(hours) x testing_overhead_multiplier / 8.
+# CVEs without analyze-cve data (no dependency/version info) are classified
+# NEEDS_REVIEW, i.e. the worst case — run Analyze Branch with analyze-cve to
+# get BUMP/BACKPORT classifications and realistic numbers.
 effort_defaults:
-  version_bump_hours: 3
-  trivial_backport_hours: 8
-  non_trivial_backport_hours: 20
-  needs_review_hours: 28
+  version_bump_hours: 3          # S - go.mod bump, no code change
+  trivial_backport_hours: 8      # M - small backport
+  non_trivial_backport_hours: 20 # L - major-version gap / code changes
+  needs_review_hours: 28         # XL - unknown fix path (no fixed version / no analysis)
   testing_overhead_multiplier: 1.5
 
 urgency_rules:
